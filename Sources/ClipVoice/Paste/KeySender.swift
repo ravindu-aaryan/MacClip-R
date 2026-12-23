@@ -43,13 +43,13 @@ enum PasteKeySender {
         let key: CGKeyCode? = withExtendedLifetime(source) {
             ShortcutKeyFinder.keyCode(for: letter) { code in
                 var deadKeys: UInt32 = 0
-                var length: UniCharCount = 0
+                var length = 0
                 var characters = [UniChar](repeating: 0, count: 4)
                 let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), UInt32(cmdKey >> 8),
                                             keyboardType, OptionBits(kUCKeyTranslateNoDeadKeysMask),
-                                            &deadKeys, UniCharCount(4), &length, &characters)
+                                            &deadKeys, characters.count, &length, &characters)
                 guard status == noErr, length > 0 else { return nil }
-                return String(utf16CodeUnits: characters, count: Int(length))
+                return String(utf16CodeUnits: characters, count: length)
             }
         }
         if let id { foundKeys[id, default: [:]].updateValue(key, forKey: letter) }
