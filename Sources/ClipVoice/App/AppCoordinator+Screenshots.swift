@@ -14,8 +14,23 @@ extension AppCoordinator {
             }
         case .changeArea:
             try await changeArea()
-        case .copyScreenshotText, .saveArea, .deleteArea, .screenshotOf:
-            throw FeatureNotBuiltYet()     // U7
+        case .copyScreenshotText:
+            shots.reload()
+            guard let latest = shots.model.items.first else { throw ClipVoiceError.noScreenshot }
+            try await readText(of: latest)
+        case .saveArea(let name):
+            guard let current = Displays.usable(settings.screenshotArea) else { throw ClipVoiceError.noAreaToSave }
+            settings.saveNamedArea(name, area: current)
+            hud.show("Saved area “\(name)”", isError: false)
+        case .deleteArea(let name):
+            guard let named = settings.namedArea(name) else { throw ClipVoiceError.areaNotFound(name) }
+            settings.removeNamedArea(id: named.id)
+            hud.show("Deleted area “\(named.name)”", isError: false)
+        case .screenshotOf(let name):
+            guard let named = settings.namedArea(name) else { throw ClipVoiceError.areaNotFound(name) }
+            guard let usable = Displays.usable(named.area) else { throw ClipVoiceError.displayUnavailable }
+            await area.flash(usable, duration: 0.7)
+            try await capture(usable)
         case .editScreenshot:
             shots.reload()
             guard let latest = shots.model.items.first else { throw ClipVoiceError.noScreenshot }
@@ -27,7 +42,16 @@ extension AppCoordinator {
 
     /// From the strip's menu.
     func copyText(of item: ScreenshotItem) {
-        enqueue { throw FeatureNotBuiltYet() }     // U7
+        enqueue { try await self.readText(of: item) }
+    }
+
+    /// The text goes on the clipboard and becomes item 1, so "paste" pastes it.
+    private func readText(of item: ScreenshotItem) async throws {
+        hud.show("Reading text...", isError: false)
+        let text = try await textReader.text(in: item.fileURL)
+        paste.putOnPasteboard(.text(text))
+        history.addText(text, sourceApp: "Screenshot")
+        hud.show("Copied text from screenshot", isError: false)
     }
 
     /// Returns false if there is no box to confirm.

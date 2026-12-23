@@ -7,6 +7,7 @@ final class StripThumbnailView: NSView, NSDraggingSource {
 
     let item: ScreenshotItem
     var thumbnail: NSImage? { didSet { needsDisplay = true } }
+    var onCopyText: ((ScreenshotItem) -> Void)?
 
     private static let dragThreshold: CGFloat = 4
     private static let labelHeight: CGFloat = 16
@@ -202,6 +203,7 @@ final class StripThumbnailView: NSView, NSDraggingSource {
         menu.autoenablesItems = false
         let entries: [(String, Selector)] = [
             ("Open", #selector(openFile)),
+            ("Copy Text", #selector(copyImageText)),
             ("Show in Finder", #selector(showInFinder)),
         ]
         for (title, action) in entries {
@@ -211,6 +213,11 @@ final class StripThumbnailView: NSView, NSDraggingSource {
             menu.addItem(entry)
         }
         return menu
+    }
+
+    @objc private func copyImageText() {
+        guard fileExists else { return }
+        onCopyText?(item)
     }
 
     @objc private func openFile() {

@@ -61,6 +61,22 @@ struct SettingsScreenshotsSection: View {
             }
             SettingsNote("Confirming a changed area also takes a screenshot.")
         }
+        Section("Named areas") {
+            ForEach(settings.namedAreas) { named in
+                LabeledContent {
+                    HStack {
+                        Button("Take Screenshot") { actions.perform(.screenshotOf(named.name)) }
+                            .accessibilityLabel("Take screenshot of \(named.name)")
+                        Button("Delete") { settings.removeNamedArea(id: named.id) }
+                            .accessibilityLabel("Delete area \(named.name)")
+                    }
+                } label: {
+                    Text(named.name)
+                    Text(describe(named.area)).id(displayChanges)
+                }
+            }
+            SettingsNote("Say “save area as chat”, then “screenshot chat”.")
+        }
     }
 
     private var folderText: String {
@@ -69,6 +85,10 @@ struct SettingsScreenshotsSection: View {
 
     private var areaText: String {
         guard let area = settings.screenshotArea else { return "Not set" }
+        return describe(area)
+    }
+
+    private func describe(_ area: ScreenArea) -> String {
         let width = Int(area.rect.width.rounded())
         let height = Int(area.rect.height.rounded())
         let screen = Displays.screen(for: area)?.localizedName ?? "a screen that is not connected"
