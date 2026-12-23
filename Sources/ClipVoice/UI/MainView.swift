@@ -1,0 +1,429 @@
+import ClipVoiceCore
+import SwiftUI
+
+/// Observes nothing itself, so live speech text does not re-run the history search.
+struct MainView: View {
+    let history: HistoryModel
+    let state: AppState
+    let settings: AppSettings
+    let actions: AppActions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MainHeaderView(state: state, settings: settings, actions: actions)
+            MainSetupView(state: state, actions: actions)
+            Divider()
+            MainHistoryView(history: history, settings: settings, actions: actions)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+// MARK: - Status text shared by the header and the menu bar
+
+enum MainStatusText {
+    static func title(_ status: ListeningStatus) -> String {
+        switch status {
+        case .off: return "Listening is off"
+        case .preparing: return "Getting ready…"
+        case .ready: return "Ready"
+        case .listening: return "Listening…"
+        case .failed: return "Not listening"
+        }
+    }
+
+    static func detail(_ status: ListeningStatus, mode: ListeningMode, holdKey: HoldKey) -> String {
+        switch status {
+        case .off:
+            return "Turn it on to use voice commands."
+        case .preparing(let message), .failed(let message):
+            return message
+        case .ready:
+            return mode == .holdToTalk ? "Hold \(holdKey.title) and speak." : "Say a command."
+        case .listening:
+            return mode == .holdToTalk ? "Release the key when you are done." : "Say a command at any time."
+        }
+    }
+
+    static func symbol(_ status: ListeningStatus) -> String {
+        switch status {
+        case .off: return "mic.slash"
+        case .preparing: return "hourglass"
+        case .ready: return "mic"
+        case .listening: return "mic.fill"
+        case .failed: return "exclamationmark.triangle"
+        }
+    }
+}
+
+// MARK: - Header
+
+private struct MainHeaderView: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var settings: AppSettings
+    let actions: AppActions
+
+    private var tint: Color {
+        switch state.listening {
+        case .off, .preparing: return .secondary
+        case .ready: return .accentColor
+        case .listening: return .red
+        case .failed: return .orange
+        }
+    }
+
+    private var phrase: String {
+        if !state.partialText.isEmpty { return "“\(state.partialText)”" }
+        if !state.lastHeard.isEmpty { return "Last heard: “\(state.lastHeard)”" }
+        return "Last heard: nothing yet"
+    }
+
+    private var listeningBinding: Binding<Bool> {
+        Binding(get: { settings.listeningEnabled },
+                set: { actions.setListeningEnabled($0) })
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: MainStatusText.symbol(state.listening))
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 46, height: 46)
+                .background(tint.opacity(0.14), in: Circle())
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(MainStatusText.title(state.listening))
+                    .font(.headline)
+                Text(MainStatusText.detail(state.listening, mode: settings.listeningMode,
+                                           holdKey: settings.holdKey))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(phrase)
+                    .font(.callout)
+                    .foregroundStyle(state.partialText.isEmpty ? Color.secondary : Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .accessibilityElement(children: .combine)
+
+            Spacer(minLength: 8)
+
+            Toggle("Listening", isOn: listeningBinding)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .help(settings.listeningEnabled ? "Turn listening off" : "Turn listening on")
+        }
+        .padding(16)
+    }
+}
+
+// MARK: - Setup
+
+private struct MainSetupView: View {
+    @ObservedObject var state: AppState
+    let actions: AppActions
+
+    private var missing: [PermissionKind] {
+        PermissionKind.allCases.filter { kind in
+            guard let value = state.permissions[kind] else { return false }
+            return value != .granted
+        }
+    }
+
+    var body: some View {
+        if !missing.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Setup")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(missing) { kind in
+                    row(kind)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.bottom, 14)
+        }
+    }
+
+    private func row(_ kind: PermissionKind) -> some View {
+        let denied = state.permissions[kind] == .denied
+        return HStack(spacing: 10) {
+            Image(systemName: symbol(kind))
+                .frame(width: 22)
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(kind.title)
+                Text(reason(kind))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            Button(denied ? "Open Settings…" : "Allow…") {
+                actions.requestPermission(kind)
+            }
+            .accessibilityLabel(denied ? "Open Settings for \(kind.title)" : "Allow \(kind.title)")
+        }
+    }
+
+    private func reason(_ kind: PermissionKind) -> String {
+        kind == .screenRecording ? kind.reason + " You may need to reopen ClipVoice afterwards." : kind.reason
+    }
+
+    private func symbol(_ kind: PermissionKind) -> String {
+        switch kind {
+        case .microphone: return "mic"
+        case .speechRecognition: return "waveform"
+        case .accessibility: return "accessibility"
+        case .screenRecording: return "camera.viewfinder"
+        case .clipboard: return "doc.on.clipboard"
+        }
+    }
+}
+
+// MARK: - History
+
+private struct MainNumberedClip: Identifiable {
+    let number: Int
+    let item: ClipItem
+    var id: UUID { item.id }
+}
+
+private struct MainHistoryView: View {
+    @ObservedObject var history: HistoryModel
+    @ObservedObject var settings: AppSettings
+    let actions: AppActions
+
+    @State private var query = ""
+    @State private var confirmsClear = false
+    @FocusState private var searchFocused: Bool
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Numbers are assigned before filtering, so a search result keeps the number to say aloud.
+    private var visibleClips: [MainNumberedClip] {
+        let all = history.items.enumerated().map { MainNumberedClip(number: $0.offset + 1, item: $0.element) }
+        let search = trimmedQuery
+        guard !search.isEmpty else { return all }
+        return all.filter { $0.item.text.localizedCaseInsensitiveContains(search) }
+    }
+
+    var body: some View {
+        if history.items.isEmpty {
+            MainEmptyView(settings: settings)
+        } else {
+            VStack(spacing: 0) {
+                searchBar
+                results(visibleClips)
+            }
+            .alert("Clear all items?", isPresented: $confirmsClear) {
+                Button("Clear All", role: .destructive) {
+                    query = ""
+                    actions.clearHistory()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes every copied text from ClipVoice. You cannot undo this.")
+            }
+        }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Button {
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("f", modifiers: .command)
+                .accessibilityLabel("Search")
+
+                TextField("Search copied text", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onExitCommand { query = "" }
+
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+
+            Button("Clear All…") { confirmsClear = true }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func results(_ clips: [MainNumberedClip]) -> some View {
+        if clips.isEmpty {
+            ContentUnavailableView.search(text: trimmedQuery)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List(clips) { clip in
+                MainClipRow(number: clip.number, item: clip.item, actions: actions)
+            }
+            .listStyle(.inset)
+        }
+    }
+}
+
+private struct MainClipRow: View {
+    let number: Int
+    let item: ClipItem
+    let actions: AppActions
+
+    @State private var showsCopied = false
+
+    private var time: String {
+        Calendar.current.isDateInToday(item.date)
+            ? item.date.formatted(date: .omitted, time: .shortened)
+            : item.date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private var caption: String {
+        if let app = item.sourceApp, !app.isEmpty { return "\(app) · \(time)" }
+        return time
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(String(number))
+                .font(.system(.title3, design: .rounded).weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Color.accentColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 36, alignment: .trailing)
+                .accessibilityLabel("Item \(number)")
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.preview(maxLength: 240))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 8) {
+                Button("Paste") { actions.pasteItem(id: item.id) }
+                    .buttonStyle(.bordered)
+                    .help("Paste into the app you used last")
+                    .accessibilityLabel("Paste item \(number)")
+
+                Button(action: copy) {
+                    Image(systemName: showsCopied ? "checkmark" : "doc.on.doc")
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .help("Copy")
+                .accessibilityLabel(showsCopied ? "Copied" : "Copy item \(number)")
+
+                Button { actions.deleteItem(id: item.id) } label: {
+                    Image(systemName: "trash")
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .help("Delete")
+                .accessibilityLabel("Delete item \(number)")
+            }
+        }
+        .padding(.vertical, 5)
+        .contextMenu {
+            Button("Paste") { actions.pasteItem(id: item.id) }
+            Button("Copy") { copy() }
+            Divider()
+            Button("Delete", role: .destructive) { actions.deleteItem(id: item.id) }
+        }
+    }
+
+    private func copy() {
+        actions.copyItem(id: item.id)
+        showsCopied = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.2))
+            showsCopied = false
+        }
+    }
+}
+
+private struct MainEmptyView: View {
+    @ObservedObject var settings: AppSettings
+
+    private var steps: [String] {
+        var result: [String] = []
+        if !settings.listeningEnabled {
+            result.append("Turn on listening with the switch above.")
+        }
+        result.append("Select some text in any app.")
+        if settings.listeningMode == .holdToTalk {
+            result.append("Hold \(settings.holdKey.title), say “copy”, then release the key.")
+            result.append("Click where you want the text, hold the key again and say “paste 1”.")
+        } else {
+            result.append("Say “copy”.")
+            result.append("Click where you want the text and say “paste 1”.")
+        }
+        return result
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                Image(systemName: "list.clipboard")
+                    .font(.system(size: 38))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("Nothing copied yet")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(String(index + 1) + ".")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                            Text(step)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+
+                Text("Text you copy with ⌘C appears here too. You can also say “show list”, “screenshot”, “change area” or “open screenshots”.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 380)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}

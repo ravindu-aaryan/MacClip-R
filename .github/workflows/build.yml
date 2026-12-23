@@ -1,0 +1,28 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions
+        run: sw_vers && swift --version
+      - name: Build
+        run: swift build 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+      - name: Test
+        run: swift test
+      - name: Package app
+        run: |
+          bash scripts/build_app.sh
+          ditto -c -k --keepParent build/ClipVoice.app ClipVoice-app.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClipVoice-app
+          path: ClipVoice-app.zip
