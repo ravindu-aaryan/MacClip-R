@@ -37,19 +37,36 @@ final class PasteService: PasteServicing {
         }
     }
 
-    func putOnPasteboard(_ text: String) {
-        let item = NSPasteboardItem()
-        item.setString(text, forType: .string)
-        item.setString("", forType: PasteboardMarkers.internalWrite)
+    func putOnPasteboard(_ content: PasteContent) {
+        var items: [NSPasteboardItem] = []
+        switch content {
+        case .text(let text):
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            items = [item]
+        case .image(let png):
+            let item = NSPasteboardItem()
+            item.setData(png, forType: .png)
+            // Some apps only take TIFF.
+            if let tiff = NSImage(data: png)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+            items = [item]
+        case .files(let urls):
+            items = urls.map { url in
+                let item = NSPasteboardItem()
+                item.setString(url.absoluteString, forType: .fileURL)
+                return item
+            }
+        }
+        items.first?.setString("", forType: PasteboardMarkers.internalWrite)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.writeObjects([item])
+        pasteboard.writeObjects(items)
     }
 
-    func paste(_ text: String) async throws {
+    func paste(_ content: PasteContent) async throws {
         try await enqueue {
             try await self.prepareTarget()
-            self.putOnPasteboard(text)
+            self.putOnPasteboard(content)
             try? await Task.sleep(for: .milliseconds(50))
             try self.send(PasteKeySender.keyV)
             // Let the target read the pasteboard before a queued call replaces it.

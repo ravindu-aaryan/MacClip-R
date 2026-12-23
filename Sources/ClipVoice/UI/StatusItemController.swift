@@ -78,7 +78,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             line = message
         case .ready:
             line = "Ready. " + MainStatusText.detail(status, mode: settings.listeningMode, holdKey: settings.holdKey)
-        case .off, .listening:
+        case .off, .listening, .paused:
             line = MainStatusText.title(status)
         }
         return line.count > 70 ? String(line.prefix(70)) + "…" : line

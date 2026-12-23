@@ -24,9 +24,11 @@ public final class HistoryStore: HistoryStoring {
         let reader: PasteboardReading = pasteboard ?? GeneralPasteboardReader()
         self.persistence = persistence
         self.pasteboard = reader
-        list = HistoryList(items: persistence.load(), limit: settings.historyLimit)
+        let archive = persistence.load()
+        list = HistoryList(items: archive.items, limit: settings.historyLimit)
         lastChangeCount = reader.changeCount
         model.items = list.items
+        model.pins = archive.pins
         limitObserver = settings.$historyLimit.sink { [weak self] limit in
             self?.list.setLimit(limit)
             self?.commit()
@@ -107,6 +109,32 @@ public final class HistoryStore: HistoryStoring {
         commit()
     }
 
+    @discardableResult
+    public func addText(_ text: String, sourceApp: String?) -> Bool {
+        let added = list.add(text, date: Date(), sourceApp: sourceApp)
+        commit()
+        return added
+    }
+
+    public func pasteContent(for item: ClipItem) async throws -> PasteContent {
+        switch item.content {
+        case .text(let text): return .text(text)
+        case .files(let urls): return .files(urls)
+        case .image: throw ClipVoiceError.itemUnavailable     // U4
+        }
+    }
+
+    public func pin(number: Int) -> PinnedClip? {
+        model.pins.first { $0.number == number }
+    }
+
+    // U4 implements pinning. Until then nothing can be pinned.
+    @discardableResult
+    public func pinItem(id: UUID) -> Int? { nil }
+
+    @discardableResult
+    public func unpin(number: Int) -> Bool { false }
+
     /// Publishes the list and schedules a save, if anything changed.
     private func commit() {
         guard list.items != model.items else { return }
@@ -123,14 +151,14 @@ public final class HistoryStore: HistoryStoring {
     private func enqueueSave() {
         guard hasUnsavedChanges else { return }
         hasUnsavedChanges = false
-        Self.write(list.items, to: persistence, on: saveQueue)
+        Self.write(HistoryArchive(items: list.items, pins: model.pins), to: persistence, on: saveQueue)
     }
 
     // nonisolated: these closures run on the save queue.
-    private nonisolated static func write(_ items: [ClipItem], to persistence: HistoryPersistence,
+    private nonisolated static func write(_ archive: HistoryArchive, to persistence: HistoryPersistence,
                                           on queue: DispatchQueue) {
         // A failed save is ignored: the list stays in memory and the next change saves it again.
-        queue.async { try? persistence.save(items) }
+        queue.async { try? persistence.save(archive) }
     }
 
     private nonisolated static func wait(for queue: DispatchQueue) {

@@ -18,6 +18,8 @@ public final class AppState: ObservableObject {
 @MainActor
 public final class HistoryModel: ObservableObject {
     @Published public var items: [ClipItem] = []
+    /// Sorted by number; numbers may have gaps.
+    @Published public var pins: [PinnedClip] = []
     public init() {}
 }
 

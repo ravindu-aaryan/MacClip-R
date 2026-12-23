@@ -32,11 +32,25 @@ import ScreenCaptureKit
         let url = try await ImageWriter.write(shot.image, scale: shot.scale, format: format, folder: folder, date: date)
 
         let item = ScreenshotItem(fileURL: url, date: date)
-        // Overlapping captures may finish out of order; keep newest first.
-        let position = model.items.firstIndex { $0.date <= date } ?? model.items.endIndex
+        insert(item)
+        return item
+    }
+
+    @discardableResult
+    func saveEdited(_ image: CGImage, scale: CGFloat, of original: ScreenshotItem) async throws -> ScreenshotItem {
+        let date = Date()
+        let url = try await ImageWriter.write(image, scale: scale, format: settings.imageFormat,
+                                              folder: settings.saveFolder, date: date)
+        let item = ScreenshotItem(fileURL: url, date: date, editedFrom: original.id)
+        insert(item)
+        return item
+    }
+
+    /// Overlapping captures may finish out of order; keeps newest first.
+    private func insert(_ item: ScreenshotItem) {
+        let position = model.items.firstIndex { $0.date <= item.date } ?? model.items.endIndex
         model.items.insert(item, at: position)
         index.save(model.items)
-        return item
     }
 
     private nonisolated static func grab(displayID: CGDirectDisplayID,

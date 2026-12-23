@@ -137,7 +137,7 @@ final class HistoryStoreTests: XCTestCase {
         f.store.moveToTop(id: f.store.model.items[1].id)
         f.store.stop()
 
-        XCTAssertEqual(f.persistence.load(), f.store.model.items)
+        XCTAssertEqual(f.persistence.load().items, f.store.model.items)
         let attributes = try FileManager.default.attributesOfItem(atPath: f.file.path)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
         let reopened = HistoryStore(settings: f.settings, persistence: f.persistence, pasteboard: f.pasteboard)
@@ -146,11 +146,53 @@ final class HistoryStoreTests: XCTestCase {
 
     func testMissingAndCorruptFilesLoadEmpty() throws {
         let f = try makeFixture()
-        XCTAssertEqual(f.persistence.load(), [])
-        try f.persistence.save([ClipItem(text: "a", date: Date(timeIntervalSince1970: 1000))])
-        try f.persistence.save([ClipItem(text: "b", date: Date(timeIntervalSince1970: 1000))])
-        XCTAssertEqual(f.persistence.load().map(\.text), ["b"])
+        XCTAssertEqual(f.persistence.load(), HistoryArchive())
+        for text in ["a", "b"] {
+            let item = ClipItem(text: text, date: Date(timeIntervalSince1970: 1000))
+            try f.persistence.save(HistoryArchive(items: [item]))
+        }
+        XCTAssertEqual(f.persistence.load().items.map(\.text), ["b"])
         try Data("not json".utf8).write(to: f.file)
-        XCTAssertEqual(f.persistence.load(), [])
+        XCTAssertEqual(f.persistence.load(), HistoryArchive())
+        // Kept for rescue instead of being overwritten by the next save.
+        XCTAssertEqual(try Data(contentsOf: f.persistence.unreadableURL), Data("not json".utf8))
+    }
+
+    func testVersion1FileIsMigrated() throws {
+        let f = try makeFixture()
+        let id = "6F9619FF-8B86-4D01-B42D-00CF4FC964FF"
+        let old = """
+        [{"id":"\(id)","text":"first","date":700000000,"sourceApp":"Notes"},
+         {"id":"7F9619FF-8B86-4D01-B42D-00CF4FC964FF","text":"second","date":600000000}]
+        """
+        try FileManager.default.createDirectory(at: f.file.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(old.utf8).write(to: f.file)
+
+        let store = HistoryStore(settings: f.settings, persistence: f.persistence, pasteboard: f.pasteboard)
+        XCTAssertEqual(store.model.items.map(\.text), ["first", "second"])
+        XCTAssertEqual(store.model.items.first?.id.uuidString, id)
+        XCTAssertEqual(store.model.items.first?.sourceApp, "Notes")
+        XCTAssertEqual(store.model.items.first?.date, Date(timeIntervalSinceReferenceDate: 700_000_000))
+
+        store.addText("third", sourceApp: nil)
+        store.stop()
+        let archive = f.persistence.load()
+        XCTAssertEqual(archive.version, 2)
+        XCTAssertEqual(archive.items.map(\.text), ["third", "first", "second"])
+    }
+
+    func testPinsSurviveOtherChanges() throws {
+        let f = try makeFixture()
+        let pin = PinnedClip(number: 2, item: ClipItem(text: "pinned", date: Date(timeIntervalSince1970: 1000)))
+        try f.persistence.save(HistoryArchive(pins: [pin]))
+        let store = HistoryStore(settings: f.settings, persistence: f.persistence, pasteboard: f.pasteboard)
+        XCTAssertEqual(store.pin(number: 2), pin)
+        XCTAssertNil(store.pin(number: 1))
+        store.addText("new", sourceApp: nil)
+        store.clear()
+        store.addText("newer", sourceApp: nil)
+        store.stop()
+        XCTAssertEqual(f.persistence.load().pins, [pin])
     }
 }

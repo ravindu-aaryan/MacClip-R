@@ -9,6 +9,7 @@ import Foundation
 public final class AppSettings: ObservableObject {
     public static let screenshotCountRange: ClosedRange<Int> = 1...50
     public static let historyLimitRange: ClosedRange<Int> = 10...1000
+    public static let phrasePauseRange: ClosedRange<Double> = 0.4...2.0
 
     @Published public var listeningEnabled: Bool { didSet { defaults.set(listeningEnabled, forKey: Key.listeningEnabled) } }
     @Published public var listeningMode: ListeningMode { didSet { defaults.set(listeningMode.rawValue, forKey: Key.listeningMode) } }
@@ -32,6 +33,23 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    // U3 Voice
+    /// Always mode only: commands must start with "clip". Hold mode never needs it.
+    @Published public var wakeWordEnabled: Bool { didSet { defaults.set(wakeWordEnabled, forKey: Key.wakeWordEnabled) } }
+    @Published public var soundCuesEnabled: Bool { didSet { defaults.set(soundCuesEnabled, forKey: Key.soundCuesEnabled) } }
+    /// Always mode: seconds of silence that end a phrase.
+    @Published public var phrasePause: Double { didSet { defaults.set(phrasePause, forKey: Key.phrasePause) } }
+
+    // U4, U5 History
+    @Published public var ignoredApps: [IgnoredApp] { didSet { store(ignoredApps, forKey: Key.ignoredApps) } }
+    @Published public var historyExpiry: HistoryExpiry { didSet { defaults.set(historyExpiry.rawValue, forKey: Key.historyExpiry) } }
+
+    // U7 Named areas. Names are unique by `AreaName.key`; change them with the functions below.
+    @Published public private(set) var namedAreas: [NamedArea] { didSet { store(namedAreas, forKey: Key.namedAreas) } }
+
+    // U9
+    @Published public var hasSeenGuide: Bool { didSet { defaults.set(hasSeenGuide, forKey: Key.hasSeenGuide) } }
+
     private let defaults: UserDefaults
 
     private enum Key {
@@ -44,6 +62,13 @@ public final class AppSettings: ObservableObject {
         static let historyLimit = "historyLimit"
         static let screenshotArea = "screenshotArea"
         static let clipboardOpacity = "clipboardOpacity"
+        static let wakeWordEnabled = "wakeWordEnabled"
+        static let soundCuesEnabled = "soundCuesEnabled"
+        static let phrasePause = "phrasePause"
+        static let ignoredApps = "ignoredApps"
+        static let historyExpiry = "historyExpiry"
+        static let namedAreas = "namedAreas"
+        static let hasSeenGuide = "hasSeenGuide"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -59,6 +84,41 @@ public final class AppSettings: ObservableObject {
         clipboardOpacity = min(max(defaults.object(forKey: Key.clipboardOpacity) as? Double ?? 0.4, 0), 1)
         screenshotArea = defaults.data(forKey: Key.screenshotArea)
             .flatMap { try? JSONDecoder().decode(ScreenArea.self, from: $0) }
+        wakeWordEnabled = defaults.object(forKey: Key.wakeWordEnabled) as? Bool ?? false
+        soundCuesEnabled = defaults.object(forKey: Key.soundCuesEnabled) as? Bool ?? false
+        let pause = defaults.object(forKey: Key.phrasePause) as? Double ?? 0.8
+        phrasePause = min(max(pause, Self.phrasePauseRange.lowerBound), Self.phrasePauseRange.upperBound)
+        ignoredApps = defaults.data(forKey: Key.ignoredApps)
+            .flatMap { try? JSONDecoder().decode([IgnoredApp].self, from: $0) } ?? []
+        historyExpiry = defaults.string(forKey: Key.historyExpiry).flatMap(HistoryExpiry.init(rawValue:)) ?? .never
+        namedAreas = defaults.data(forKey: Key.namedAreas)
+            .flatMap { try? JSONDecoder().decode([NamedArea].self, from: $0) } ?? []
+        hasSeenGuide = defaults.object(forKey: Key.hasSeenGuide) as? Bool ?? false
+    }
+
+    // MARK: Named areas
+
+    public func namedArea(_ name: String) -> NamedArea? {
+        let key = AreaName.key(name)
+        return namedAreas.first { AreaName.key($0.name) == key }
+    }
+
+    /// Adds the area, or replaces the one with the same name.
+    public func saveNamedArea(_ name: String, area: ScreenArea) {
+        let key = AreaName.key(name)
+        if let index = namedAreas.firstIndex(where: { AreaName.key($0.name) == key }) {
+            namedAreas[index] = NamedArea(id: namedAreas[index].id, name: name, area: area)
+        } else {
+            namedAreas.append(NamedArea(name: name, area: area))
+        }
+    }
+
+    public func removeNamedArea(id: UUID) {
+        namedAreas.removeAll { $0.id == id }
+    }
+
+    private func store<Value: Encodable>(_ value: Value, forKey key: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
     }
 
     private static func clamp(_ value: Int, _ range: ClosedRange<Int>) -> Int {
@@ -81,5 +141,9 @@ public enum AppPaths {
     }
 
     public static var historyFile: URL { supportFolder.appendingPathComponent("history.json") }
+    /// PNG files of images in the history (U4).
+    public static var historyImagesFolder: URL {
+        supportFolder.appendingPathComponent("HistoryImages", isDirectory: true)
+    }
     public static var screenshotIndexFile: URL { supportFolder.appendingPathComponent("screenshots.json") }
 }

@@ -1,4 +1,3 @@
-import AppKit
 import ClipVoiceCore
 import SwiftUI
 
@@ -8,11 +7,6 @@ struct SettingsView: View {
     @ObservedObject var loginItem: SettingsLoginItem
     let actions: AppActions
     let chooseFolder: () -> Void
-
-    @State private var confirmingClear = false
-    @State private var folderError: String?
-    /// Bumped when displays change, so the saved area's screen name is looked up again.
-    @State private var displayChanges = 0
 
     // Explicit, because private stored properties can make the generated initializer private.
     init(settings: AppSettings, state: AppState, loginItem: SettingsLoginItem, actions: AppActions,
@@ -26,126 +20,14 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            listeningSection
-            clipboardSection
-            screenshotsSection
+            SettingsVoiceSection(settings: settings)
+            SettingsHistorySection(settings: settings, actions: actions)
+            SettingsScreenshotsSection(settings: settings, actions: actions, chooseFolder: chooseFolder)
             generalSection
             permissionsSection
         }
         .formStyle(.grouped)
         .frame(minWidth: 480, minHeight: 400)
-        .onReceive(NotificationCenter.default.publisher(
-            for: NSApplication.didChangeScreenParametersNotification)) { _ in
-            displayChanges += 1
-        }
-    }
-
-    // MARK: Listening
-
-    private var listeningSection: some View {
-        Section("Listening") {
-            Picker("Mode", selection: $settings.listeningMode) {
-                ForEach(ListeningMode.allCases, id: \.self) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            Picker("Key to hold", selection: $settings.holdKey) {
-                ForEach(HoldKey.allCases, id: \.self) { key in
-                    Text(key.title).tag(key)
-                }
-            }
-            .disabled(settings.listeningMode == .always)
-            SettingsNote("Right Option also types special characters on some keyboard layouts. If you use it for that, choose another key.")
-        }
-    }
-
-    // MARK: Clipboard
-
-    private var clipboardSection: some View {
-        Section("Clipboard") {
-            SettingsNumberRow(title: "Maximum items", value: $settings.historyLimit,
-                              range: AppSettings.historyLimitRange, step: 10)
-            SettingsNote("Lowering this removes the oldest items. The history is stored unencrypted on this Mac.")
-            LabeledContent("Clipboard box opacity") {
-                Slider(value: $settings.clipboardOpacity, in: 0...1)
-                    .frame(width: 180)
-                    .accessibilityLabel("Clipboard box opacity")
-            }
-            Button("Clear History…", role: .destructive) { confirmingClear = true }
-                .confirmationDialog("Clear the whole clipboard history?", isPresented: $confirmingClear) {
-                    Button("Clear History", role: .destructive) { actions.clearHistory() }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("This cannot be undone. Screenshots are not affected.")
-                }
-        }
-    }
-
-    // MARK: Screenshots
-
-    private var screenshotsSection: some View {
-        Section("Screenshots") {
-            SettingsNumberRow(title: "Number shown", value: $settings.screenshotCount,
-                              range: AppSettings.screenshotCountRange, step: 1)
-            Picker("Format", selection: $settings.imageFormat) {
-                ForEach(ImageFormat.allCases, id: \.self) { format in
-                    Text(format.title).tag(format)
-                }
-            }
-            LabeledContent("Save to") {
-                VStack(alignment: .trailing, spacing: 6) {
-                    Text(folderText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(settings.saveFolder.path)
-                    HStack {
-                        Button("Choose…") {
-                            folderError = nil
-                            chooseFolder()
-                        }
-                        Button("Show in Finder") { showFolder() }
-                    }
-                }
-            }
-            if let folderError {
-                SettingsNote(folderError, isError: true)
-            }
-            LabeledContent("Saved area") {
-                VStack(alignment: .trailing, spacing: 6) {
-                    Text(areaText).id(displayChanges)
-                    HStack {
-                        Button("Change Area") { actions.perform(.changeArea) }
-                        Button("Reset") { settings.screenshotArea = nil }
-                            .disabled(settings.screenshotArea == nil)
-                    }
-                }
-            }
-            SettingsNote("Confirming a changed area also takes a screenshot.")
-        }
-    }
-
-    private var folderText: String {
-        (settings.saveFolder.path as NSString).abbreviatingWithTildeInPath
-    }
-
-    private var areaText: String {
-        guard let area = settings.screenshotArea else { return "Not set" }
-        let width = Int(area.rect.width.rounded())
-        let height = Int(area.rect.height.rounded())
-        let screen = Displays.screen(for: area)?.localizedName ?? "a screen that is not connected"
-        return "\(width) x \(height) on \(screen)"
-    }
-
-    private func showFolder() {
-        folderError = nil
-        let folder = settings.saveFolder
-        do {
-            // The default folder does not exist until the first screenshot.
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            NSWorkspace.shared.activateFileViewerSelecting([folder])
-        } catch {
-            folderError = error.localizedDescription
-        }
     }
 
     // MARK: General
@@ -179,76 +61,6 @@ struct SettingsView: View {
                 }
             }
         }
-    }
-}
-
-private struct SettingsNote: View {
-    let text: String
-    let isError: Bool
-
-    init(_ text: String, isError: Bool = false) {
-        self.text = text
-        self.isError = isError
-    }
-
-    var body: some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(isError ? Color.red : Color.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// Number field plus stepper. Typing is a draft until Return or leaving the field: storing each keystroke
-/// would shrink the history while the user is still typing "200". Only values inside `range` are stored.
-private struct SettingsNumberRow: View {
-    let title: String
-    @Binding var value: Int
-    let range: ClosedRange<Int>
-    let step: Int
-
-    @State private var draft = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        LabeledContent {
-            HStack(spacing: 6) {
-                TextField(title, text: $draft)
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 70)
-                    .focused($focused)
-                    .onSubmit { commit() }
-                Stepper(title, onIncrement: { change(by: step) }, onDecrement: { change(by: -step) })
-                    .labelsHidden()
-            }
-        } label: {
-            Text(title)
-            Text("\(range.lowerBound) to \(range.upperBound)")
-        }
-        .onAppear { draft = String(value) }
-        .onChange(of: value) { _, newValue in draft = String(newValue) }
-        .onChange(of: focused) { _, isFocused in
-            if !isFocused { commit() }
-        }
-    }
-
-    private func commit() {
-        let typed = draft.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "")
-        if let number = Int(typed) { store(number) }
-        draft = String(value)       // shows the limited value, or undoes text that is not a number
-    }
-
-    private func change(by amount: Int) {
-        commit()
-        store(value + amount)
-        draft = String(value)
-    }
-
-    private func store(_ number: Int) {
-        let limited = min(max(number, range.lowerBound), range.upperBound)
-        if limited != value { value = limited }
     }
 }
 

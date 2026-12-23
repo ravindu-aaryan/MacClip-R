@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // Every protocol is @MainActor: call and implement on the main thread. Slow work (encoding, disk,
@@ -18,7 +19,22 @@ public protocol HistoryStoring: AnyObject {
     func item(number: Int) -> ClipItem?
     func moveToTop(id: UUID)
     func remove(id: UUID)
+    /// Removes every entry. Pins stay.
     func clear()
+    /// Adds text that ClipVoice produced itself, as item 1. Returns false if it was ignored.
+    @discardableResult
+    func addText(_ text: String, sourceApp: String?) -> Bool
+    /// Loads what an entry holds. Throws itemUnavailable if its image or files are gone.
+    func pasteContent(for item: ClipItem) async throws -> PasteContent
+    /// nil if there is no pin with this number.
+    func pin(number: Int) -> PinnedClip?
+    /// Pins a copy of an entry under the lowest free number and returns that number.
+    /// If the same content is already pinned, returns the existing number. nil if the id is unknown.
+    @discardableResult
+    func pinItem(id: UUID) -> Int?
+    /// Returns false if there is no pin with this number. Other pins keep their numbers.
+    @discardableResult
+    func unpin(number: Int) -> Bool
 }
 
 // MARK: T3 Paste
@@ -28,11 +44,11 @@ public protocol PasteServicing: AnyObject {
     /// Presses Cmd+C in the target app and waits until the pasteboard changes.
     /// Throws accessibilityDenied, noTargetApp or nothingSelected.
     func copySelection() async throws
-    /// Writes text to the general pasteboard with the internal marker, so history ignores it.
-    func putOnPasteboard(_ text: String)
-    /// Puts text on the pasteboard and presses Cmd+V in the target app.
+    /// Writes to the general pasteboard with the internal marker, so history ignores it.
+    func putOnPasteboard(_ content: PasteContent)
+    /// Puts the content on the pasteboard and presses Cmd+V in the target app.
     /// Throws accessibilityDenied or noTargetApp.
-    func paste(_ text: String) async throws
+    func paste(_ content: PasteContent) async throws
 }
 
 // MARK: T5 Speech
@@ -50,6 +66,12 @@ public protocol VoiceListening: AnyObject {
     func stop()
 }
 
+@MainActor
+public protocol SoundCuePlaying: AnyObject {
+    /// Does nothing while `settings.soundCuesEnabled` is false.
+    func play(_ cue: SoundCue)
+}
+
 // MARK: T6 UI
 
 @MainActor
@@ -57,6 +79,9 @@ public protocol ListPanelPresenting: AnyObject {
     var isVisible: Bool { get }
     func show()
     func hide()
+    /// Shows the panel with only matching entries, which keep their numbers. nil removes the filter
+    /// and does not show a hidden panel.
+    func search(_ query: String?)
 }
 
 @MainActor
@@ -98,6 +123,25 @@ public protocol ScreenshotServicing: AnyObject {
     /// Throws screenRecordingDenied, displayUnavailable, captureFailed or saveFailed.
     @discardableResult
     func capture(_ area: ScreenArea) async throws -> ScreenshotItem
+    /// Saves an edited copy as a new file at the front of `model`; the original stays. Throws saveFailed.
+    @discardableResult
+    func saveEdited(_ image: CGImage, scale: CGFloat, of original: ScreenshotItem) async throws -> ScreenshotItem
+}
+
+// MARK: U7 Text in screenshots
+
+@MainActor
+public protocol TextRecognizing: AnyObject {
+    /// Lines in reading order. Works offline. Throws itemUnavailable or noTextFound.
+    func text(in imageURL: URL) async throws -> String
+}
+
+// MARK: U8 Markup editor
+
+@MainActor
+public protocol MarkupEditing: AnyObject {
+    /// Opens the editor, or brings it to the front if this screenshot is already being edited.
+    func edit(_ item: ScreenshotItem)
 }
 
 // MARK: T12 Strip
@@ -121,6 +165,10 @@ public protocol AppActions: AnyObject {
     func copyItem(id: UUID)
     func deleteItem(id: UUID)
     func clearHistory()
+    func pinItem(id: UUID)
+    /// Not saved: listening is never paused after a restart.
+    func setListeningPaused(_ paused: Bool)
+    func showGuide()
     func showMainWindow()
     func showSettings()
     func requestPermission(_ kind: PermissionKind)

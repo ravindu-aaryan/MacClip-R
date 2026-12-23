@@ -16,7 +16,7 @@ public struct HistoryList: Equatable, Sendable {
     @discardableResult
     public mutating func add(_ text: String, date: Date, sourceApp: String?) -> Bool {
         guard text.contains(where: { !$0.isWhitespace }), text.count <= Self.maximumLength else { return false }
-        if let index = items.firstIndex(where: { $0.text == text }) {
+        if let index = items.firstIndex(where: { $0.content == .text(text) }) {
             var item = items.remove(at: index)
             item.date = date
             item.sourceApp = sourceApp

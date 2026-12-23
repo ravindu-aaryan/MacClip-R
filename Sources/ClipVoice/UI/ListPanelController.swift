@@ -42,6 +42,11 @@ final class ListPanelController: ListPanelPresenting {
         panel?.orderOut(nil)
     }
 
+    // U4 shows only the matching entries.
+    func search(_ query: String?) {
+        if query != nil { show() }
+    }
+
     /// The window is larger than the visible card by `ListPanelView.margin` on each side, for the glass shadow.
     private static func frame(on screen: NSScreen) -> NSRect {
         let visible = screen.visibleFrame

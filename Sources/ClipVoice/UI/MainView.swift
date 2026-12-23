@@ -28,6 +28,7 @@ enum MainStatusText {
         case .preparing: return "Getting ready…"
         case .ready: return "Ready"
         case .listening: return "Listening…"
+        case .paused: return "Paused"
         case .failed: return "Not listening"
         }
     }
@@ -42,6 +43,8 @@ enum MainStatusText {
             return mode == .holdToTalk ? "Hold \(holdKey.title) and speak." : "Say a command."
         case .listening:
             return mode == .holdToTalk ? "Release the key when you are done." : "Say a command at any time."
+        case .paused:
+            return "Say “resume listening” to continue."
         }
     }
 
@@ -51,6 +54,7 @@ enum MainStatusText {
         case .preparing: return "hourglass"
         case .ready: return "mic"
         case .listening: return "mic.fill"
+        case .paused: return "pause.circle"
         case .failed: return "exclamationmark.triangle"
         }
     }
@@ -65,7 +69,7 @@ private struct MainHeaderView: View {
 
     private var tint: Color {
         switch state.listening {
-        case .off, .preparing: return .secondary
+        case .off, .preparing, .paused: return .secondary
         case .ready: return .accentColor
         case .listening: return .red
         case .failed: return .orange

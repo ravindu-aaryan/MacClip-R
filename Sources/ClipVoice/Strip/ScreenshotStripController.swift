@@ -13,6 +13,10 @@ final class ScreenshotStripController: ScreenshotStripPresenting {
         didSet { stripView.showsSettingsButton = onOpenSettings != nil }
     }
 
+    /// Called from a thumbnail's menu: U7 adds "Copy Text", U8 adds "Edit".
+    var onCopyText: ((ScreenshotItem) -> Void)?
+    var onEdit: ((ScreenshotItem) -> Void)?
+
     private static let topGap: CGFloat = 8
     private static let sideMargin: CGFloat = 40
     private static let fadeDuration: TimeInterval = 0.16
