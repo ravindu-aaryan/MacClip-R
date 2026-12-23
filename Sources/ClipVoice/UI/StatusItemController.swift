@@ -4,13 +4,15 @@ import Combine
 
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
+    private let store: HistoryStore
     private let state: AppState
     private let settings: AppSettings
     private let actions: AppActions
     private let statusItem: NSStatusItem
     private var statusObserver: AnyCancellable?
 
-    init(state: AppState, settings: AppSettings, actions: AppActions) {
+    init(store: HistoryStore, state: AppState, settings: AppSettings, actions: AppActions) {
+        self.store = store
         self.state = state
         self.settings = settings
         self.actions = actions
@@ -52,6 +54,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let status = NSMenuItem(title: statusLine(), action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
+        if store.lockedMessage != nil {
+            menu.addItem(makeItem("Saved History Is Locked…", "lock", #selector(openMainWindow)))
+        }
 
         let listening = makeItem("Listening", nil, #selector(toggleListening))
         listening.state = settings.listeningEnabled ? .on : .off
@@ -77,6 +82,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(makeItem("Open Screenshots", "photo.on.rectangle.angled", #selector(openScreenshots)))
         menu.addItem(.separator())
         menu.addItem(makeItem("Open ClipVoice", "macwindow", #selector(openMainWindow)))
+        menu.addItem(makeItem("Show Guide", "questionmark.circle", #selector(openGuide)))
         menu.addItem(makeItem("Settings…", "gearshape", #selector(openSettings), key: ","))
         menu.addItem(.separator())
         menu.addItem(makeItem("Quit ClipVoice", nil, #selector(quitApp), key: "q"))
@@ -114,6 +120,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func changeArea() { actions.perform(.changeArea) }
     @objc private func openScreenshots() { actions.perform(.openScreenshots) }
     @objc private func openMainWindow() { actions.showMainWindow() }
+    @objc private func openGuide() { actions.showGuide() }
     @objc private func openSettings() { actions.showSettings() }
     @objc private func quitApp() { actions.quit() }
 }

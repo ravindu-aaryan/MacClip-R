@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class MainWindowController: NSObject, NSToolbarDelegate {
-    private let history: HistoryModel
+    private let store: HistoryStore
     private let state: AppState
     private let settings: AppSettings
     private let actions: AppActions
@@ -13,10 +13,11 @@ final class MainWindowController: NSObject, NSToolbarDelegate {
 
     private static let frameName = "ClipVoiceMainWindow"
     private static let screenshotsItem = NSToolbarItem.Identifier("ClipVoice.openScreenshots")
+    private static let guideItem = NSToolbarItem.Identifier("ClipVoice.guide")
     private static let settingsItem = NSToolbarItem.Identifier("ClipVoice.settings")
 
-    init(history: HistoryModel, state: AppState, settings: AppSettings, actions: AppActions) {
-        self.history = history
+    init(store: HistoryStore, state: AppState, settings: AppSettings, actions: AppActions) {
+        self.store = store
         self.state = state
         self.settings = settings
         self.actions = actions
@@ -49,7 +50,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate {
         window.toolbarStyle = .unified
         window.toolbar = toolbar
 
-        let hosting = NSHostingView(rootView: MainView(history: history, state: state,
+        let hosting = NSHostingView(rootView: MainView(store: store, state: state,
                                                        settings: settings, actions: actions))
         hosting.sizingOptions = []
         window.contentView = hosting
@@ -64,7 +65,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate {
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.screenshotsItem, Self.settingsItem]
+        [.flexibleSpace, Self.screenshotsItem, Self.guideItem, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -78,6 +79,9 @@ final class MainWindowController: NSObject, NSToolbarDelegate {
         case Self.screenshotsItem:
             return makeItem(itemIdentifier, title: "Open Screenshots", symbol: "photo.on.rectangle.angled",
                             action: #selector(openScreenshots))
+        case Self.guideItem:
+            return makeItem(itemIdentifier, title: "Show Guide", symbol: "questionmark.circle",
+                            action: #selector(openGuide))
         case Self.settingsItem:
             return makeItem(itemIdentifier, title: "Settings", symbol: "gearshape",
                             action: #selector(openSettings))
@@ -99,5 +103,6 @@ final class MainWindowController: NSObject, NSToolbarDelegate {
     }
 
     @objc private func openScreenshots() { actions.perform(.openScreenshots) }
+    @objc private func openGuide() { actions.showGuide() }
     @objc private func openSettings() { actions.showSettings() }
 }

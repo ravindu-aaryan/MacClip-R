@@ -1,5 +1,6 @@
 import AppKit
 import ClipVoiceCore
+import Combine
 
 /// Creates every part, connects them and runs commands. The only writer of `AppState`.
 ///
@@ -10,7 +11,7 @@ final class AppCoordinator: AppActions {
     let settings: AppSettings
     let state: AppState
     let permissions: PermissionCenter
-    let history: HistoryStoring
+    let history: HistoryStore
     let paste: PasteServicing
     let parser: CommandParser
     let voice: VoiceListening
@@ -29,15 +30,18 @@ final class AppCoordinator: AppActions {
     var wakeWordHeardAt: Date?
 
     // Lazy, because these need `self`.
-    lazy var main = MainWindowController(history: history.model, state: state,
+    lazy var main = MainWindowController(store: history, state: state,
                                          settings: settings, actions: self)
-    lazy var menu = StatusItemController(state: state, settings: settings, actions: self)
+    lazy var menu = StatusItemController(store: history, state: state, settings: settings, actions: self)
     lazy var list = ListPanelController(history: history.model, settings: settings, actions: self)
+    lazy var guide = GuideWindowController(history: history.model, state: state,
+                                           settings: settings, actions: self)
     lazy var prefs = SettingsWindowController(settings: settings, state: state, actions: self)
 
     /// Finishes when the most recently queued command has finished.
     private var queueTail: Task<Void, Never>?
     private var permissionTimer: Timer?
+    private var lockObserver: AnyCancellable?
 
     init() {
         let settings = AppSettings()
@@ -72,13 +76,37 @@ final class AppCoordinator: AppActions {
         state.permissions = permissions.allStates()
         history.start()
         if settings.listeningEnabled { voice.start() }
-        if state.permissions.values.contains(where: { $0 != .granted }) { main.show() }
+        showFirstWindow()
+
+        // Copies are lost on quitting then, so say it. This can come late, after a Keychain prompt.
+        lockObserver = history.$lockedMessage
+            .compactMap { $0 }
+            .first()
+            .receive(on: DispatchQueue.main)     // the property is set after this fires
+            .sink { [weak self] _ in self?.historyIsLocked() }
 
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshPermissions() }
         }
         RunLoop.main.add(timer, forMode: .common)
         permissionTimer = timer
+    }
+
+    private func showFirstWindow() {
+        let needsPermission = state.permissions.values.contains { $0 != .granted }
+        // The saved history may still be loading, so look for its file too.
+        let isNewUser = history.model.items.isEmpty && history.model.pins.isEmpty
+            && !FileManager.default.fileExists(atPath: AppPaths.historyFile.path)
+        if !settings.hasSeenGuide, needsPermission || isNewUser {
+            guide.show()
+        } else if needsPermission {
+            main.show()
+        }
+    }
+
+    private func historyIsLocked() {
+        // The guide stays in front; the menu bar and the main window keep showing the message.
+        if !guide.isVisible { main.show() }
     }
 
     func shutDown() {
@@ -158,10 +186,18 @@ final class AppCoordinator: AppActions {
         case .pinItem, .unpin, .pastePin, .searchHistory, .clearSearch:
             try await runHistory(command)
         case .screenshot, .changeArea, .copyScreenshotText, .saveArea, .deleteArea, .screenshotOf, .editScreenshot:
+            // The guide must not cover what the user wants to select.
+            let hidesGuide = guide.isVisible && startsSelection(command)
+            if hidesGuide { guide.hide() }
+            defer { if hidesGuide { guide.unhide() } }
             try await runScreenshots(command)
         case .takeIt, .cancel, .pauseListening, .resumeListening:
             break     // handled in perform()
         }
+    }
+
+    private func startsSelection(_ command: VoiceCommand) -> Bool {
+        command == .changeArea || (command == .screenshot && Displays.usable(settings.screenshotArea) == nil)
     }
 
     private func cancel() {
@@ -178,12 +214,34 @@ final class AppCoordinator: AppActions {
 
     func showMainWindow() { main.show() }
     func showSettings() { prefs.show() }
-    func showGuide() { main.show() }     // U9
+    func showGuide() { guide.show() }
 
     func requestPermission(_ kind: PermissionKind) {
         Task { @MainActor in
             await permissions.request(kind)
             refreshPermissions()
+        }
+    }
+
+    // MARK: Quitting
+
+    /// Markup editors whose changes would be lost.
+    var unsavedEditors: [NSWindow] {
+        NSApplication.shared.windows.filter {
+            // Editors are hidden while an area is drawn. Otherwise a hidden one was closed without saving.
+            $0 is MarkupWindow && $0.isDocumentEdited && ($0.isVisible || $0.isMiniaturized || area.isSelecting)
+        }
+    }
+
+    /// Each editor asks Save / Don't Save / Cancel, as when it is closed.
+    func reviewUnsavedEditors() {
+        let editors = unsavedEditors
+        if area.isSelecting { area.cancel() }
+        NSApplication.shared.activate()
+        for editor in editors {
+            if editor.isMiniaturized { editor.deminiaturize(nil) }
+            editor.makeKeyAndOrderFront(nil)
+            if editor.attachedSheet == nil { editor.performClose(nil) }
         }
     }
 

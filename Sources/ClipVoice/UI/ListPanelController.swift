@@ -54,7 +54,7 @@ final class ListPanelController: ListPanelPresenting {
     /// The window is larger than the visible card by `ListPanelView.margin` on each side, for the glass shadow.
     private static func frame(on screen: NSScreen) -> NSRect {
         let visible = screen.visibleFrame
-        let width = min(360 + ListPanelView.margin * 2, visible.width)
+        let width = min(380 + ListPanelView.margin * 2, visible.width)
         let height = min(720, visible.height)
         return NSRect(x: visible.maxX - width, y: (visible.midY - height / 2).rounded(),
                       width: width, height: height)
@@ -71,6 +71,42 @@ private final class ListPanelSearch: ObservableObject {
     @Published var query: String?
 }
 
+/// How strongly the box covers what is behind it.
+///
+/// The glass itself may be fully clear. Each piece of text then gets its own thin card and a soft edge in the
+/// background colour, so it can be read on any wallpaper while the box around it stays transparent.
+private struct ListPanelLook {
+    /// 0 = clear glass, 1 = solid.
+    let background: Double
+
+    static let surface = Color(nsColor: .windowBackgroundColor)
+    private static let least = 0.45
+
+    /// Adds up with the background to `least`; nothing is needed above that.
+    var card: Double { background >= Self.least ? 0 : 1 - (1 - Self.least) / (1 - background) }
+    var edge: Double { 1 - background }
+}
+
+private struct ListPanelCard: ViewModifier {
+    let look: ListPanelLook
+    let isHovered: Bool
+
+    private let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+    init(look: ListPanelLook, isHovered: Bool = false) {
+        self.look = look
+        self.isHovered = isHovered
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .shadow(color: ListPanelLook.surface.opacity(look.edge), radius: 1)
+            .shadow(color: ListPanelLook.surface.opacity(look.edge * 0.8), radius: 4)
+            .background(Color.primary.opacity(isHovered ? 0.12 : 0.04), in: shape)
+            .background(ListPanelLook.surface.opacity(look.card), in: shape)
+    }
+}
+
 private struct ListPanelView: View {
     static let margin: CGFloat = 16
 
@@ -80,7 +116,9 @@ private struct ListPanelView: View {
     let actions: AppActions
     let close: () -> Void
 
-    private let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
     init(history: HistoryModel, settings: AppSettings, filter: ListPanelSearch, actions: AppActions,
          close: @escaping () -> Void) {
@@ -91,129 +129,143 @@ private struct ListPanelView: View {
         self.close = close
     }
 
+    private var look: ListPanelLook {
+        ListPanelLook(background: reduceTransparency ? 1 : settings.clipboardOpacity)
+    }
+
+    private var pins: [PinnedClip] {
+        history.pins.filter { HistorySearch.matches($0.item, query: filter.query ?? "") }
+    }
+
+    /// Numbered before filtering, so a result keeps the number to say aloud.
+    private var clips: [ListPanelClip] {
+        history.items.enumerated()
+            .map { ListPanelClip(number: $0.offset + 1, item: $0.element) }
+            .filter { HistorySearch.matches($0.item, query: filter.query ?? "") }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if let query = filter.query {
-                searchChip(query)
-            }
-            Divider().opacity(0.6)
+        let pins = self.pins
+        let clips = self.clips
+        VStack(spacing: 6) {
+            header(found: pins.count + clips.count)
             if history.items.isEmpty && history.pins.isEmpty {
                 empty
             } else {
-                list
+                list(pins, clips)
             }
-            Divider().opacity(0.6)
             opacityControl
         }
+        .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(shape)
-        // Only the background fades, so the text stays readable.
-        .background(Color(nsColor: .windowBackgroundColor).opacity(settings.clipboardOpacity), in: shape)
+        // Only the background fades, never the text.
+        .background(ListPanelLook.surface.opacity(look.background), in: shape)
         .glassEffect(.clear, in: shape)
         .padding(Self.margin)
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Copied text")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Text("Say “paste” and a number, or click")
+    // MARK: Header
+
+    private func header(found: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Clipboard")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Say “\(example)” or click an item")
+                        .font(.caption)
+                }
+                Spacer(minLength: 8)
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.12), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close clipboard box")
+            }
+            if let query = filter.query {
+                searchChip(query, found: found)
+            } else if !history.items.isEmpty {
+                // Typing needs keyboard focus, which this box never takes; the main window has a search field.
+                Label("Say “search list for invoice” to find something", systemImage: "magnifyingglass")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 8)
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Color.primary.opacity(0.10), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close list")
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 12)
-        .padding(.vertical, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 9)
+        .modifier(ListPanelCard(look: look))
     }
 
-    private var opacityControl: some View {
-        HStack(spacing: 8) {
-            Text("Opacity")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Slider(value: $settings.clipboardOpacity, in: 0...1)
-                .controlSize(.small)
-                .accessibilityLabel("Box opacity")
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 8)
+    private var example: String {
+        settings.listeningMode == .always && settings.wakeWordEnabled ? "clip, paste 3" : "paste 3"
     }
 
-    private var empty: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "list.clipboard")
-                .font(.system(size: 30))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text("Nothing copied yet")
-                .font(.headline)
-            Text("Select some text and say “copy”.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func searchChip(_ query: String) -> some View {
+    private func searchChip(_ query: String, found: Int) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .accessibilityHidden(true)
             Text("“\(query)”")
+                .fontWeight(.medium)
                 .lineLimit(1)
+            Text("\(found) found")
+                .lineLimit(1)
+                .layoutPriority(1)
             Button {
                 filter.query = nil
             } label: {
                 Image(systemName: "xmark.circle.fill")
+                    .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Clear search")
         }
         .font(.callout)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.10), in: Capsule())
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 3)
+        .background(Color.accentColor.opacity(0.25), in: Capsule())
     }
 
-    private var list: some View {
-        let query = filter.query ?? ""
-        let pins = history.pins.filter { HistorySearch.matches($0.item, query: query) }
-        // Numbered before filtering, so a result keeps the number to say aloud.
-        let clips = history.items.enumerated()
-            .map { ListPanelClip(number: $0.offset + 1, item: $0.element) }
-            .filter { HistorySearch.matches($0.item, query: query) }
-        return ScrollView {
-            LazyVStack(spacing: 2) {
+    // MARK: List
+
+    private var empty: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "list.clipboard")
+                .font(.system(size: 30))
+                .accessibilityHidden(true)
+            Text("Nothing copied yet")
+                .font(.headline)
+            Text("Select some text and say “copy”.")
+                .font(.callout)
+        }
+        .padding(20)
+        .modifier(ListPanelCard(look: look))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func list(_ pins: [PinnedClip], _ clips: [ListPanelClip]) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 5) {
                 if pins.isEmpty && clips.isEmpty {
                     Text("No matches")
-                        .foregroundStyle(.secondary)
-                        .padding(20)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .modifier(ListPanelCard(look: look))
+                        .padding(.top, 20)
                 }
                 if !pins.isEmpty {
                     sectionTitle("Pinned")
                     ForEach(pins) { pin in
                         ListPanelRow(
                             label: "P\(pin.number)", spokenName: "Pin \(pin.number)", item: pin.item,
-                            isPinned: true,
+                            isPinned: true, look: look,
                             paste: { actions.perform(.pastePin(pin.number)) },
                             togglePin: { actions.perform(.unpin(pin.number)) })
                     }
@@ -227,7 +279,7 @@ private struct ListPanelView: View {
                     }
                     ListPanelRow(
                         label: String(clip.number), spokenName: "Item \(clip.number)", item: clip.item,
-                        isPinned: pin != nil,
+                        isPinned: pin != nil, look: look,
                         paste: { actions.pasteItem(id: clip.item.id) },
                         togglePin: {
                             if let pin {
@@ -238,18 +290,37 @@ private struct ListPanelView: View {
                         })
                 }
             }
-            .padding(8)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .modifier(ListPanelCard(look: look))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
+            .padding(.top, 4)
             .accessibilityAddTraits(.isHeader)
+    }
+
+    // MARK: Opacity
+
+    private var opacityControl: some View {
+        HStack(spacing: 10) {
+            Text("Opacity")
+                .font(.caption)
+                .accessibilityHidden(true)
+            Slider(value: $settings.clipboardOpacity, in: 0...1)
+                .controlSize(.small)
+                .accessibilityLabel("Box opacity")
+                // The box is solid while Reduce Transparency is on in System Settings.
+                .disabled(reduceTransparency)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .modifier(ListPanelCard(look: look))
     }
 }
 
@@ -264,53 +335,62 @@ private struct ListPanelRow: View {
     let spokenName: String
     let item: ClipItem
     let isPinned: Bool
+    let look: ListPanelLook
     let paste: () -> Void
     let togglePin: () -> Void
 
     @State private var isHovered = false
 
-    init(label: String, spokenName: String, item: ClipItem, isPinned: Bool,
+    init(label: String, spokenName: String, item: ClipItem, isPinned: Bool, look: ListPanelLook,
          paste: @escaping () -> Void, togglePin: @escaping () -> Void) {
         self.label = label
         self.spokenName = spokenName
         self.item = item
         self.isPinned = isPinned
+        self.look = look
         self.paste = paste
         self.togglePin = togglePin
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Button(action: paste) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Text(label)
                         .font(.system(.title3, design: .rounded).weight(.bold))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                        .frame(width: 34, alignment: .trailing)
-                    ClipContentView(item: item, maxLength: 160)
+                        .frame(width: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ClipContentView(item: item, maxLength: 160,
+                                        thumbnailSize: CGSize(width: 104, height: 66))
+                        Text(ClipContentView.caption(item))
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(spokenName + ": " + item.preview(maxLength: 160))
+            .accessibilityValue(ClipContentView.caption(item))
             .accessibilityHint("Pastes it")
 
             Button(action: togglePin) {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isPinned ? Color.accentColor : Color.primary)
+                    .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel((isPinned ? "Unpin " : "Pin ") + spokenName)
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 4)
+        .padding(.trailing, 6)
         .padding(.vertical, 8)
-        .background(Color.primary.opacity(isHovered ? 0.10 : 0),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .modifier(ListPanelCard(look: look, isHovered: isHovered))
         .onHover { isHovered = $0 }
     }
 }

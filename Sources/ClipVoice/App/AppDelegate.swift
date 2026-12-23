@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: AppCoordinator?
+    private var isAskingToQuit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.mainMenu = makeMainMenu()
@@ -21,6 +22,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let coordinator else { return .terminateNow }
+        let count = coordinator.unsavedEditors.count
+        guard count > 0 else { return .terminateNow }
+        // A second request, for example from logging out, while the question is open.
+        guard !isAskingToQuit else { return .terminateCancel }
+        isAskingToQuit = true
+        defer { isAskingToQuit = false }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = count == 1
+            ? "A screenshot has unsaved changes."
+            : "\(count) screenshots have unsaved changes."
+        alert.informativeText = "If you quit now, the changes are lost. "
+            + "Review them to save or discard each one, then quit again."
+        alert.addButton(withTitle: "Review Changes…")
+        alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        sender.activate()
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            coordinator.reviewUnsavedEditors()
+            return .terminateCancel
+        case .alertSecondButtonReturn:
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         coordinator?.shutDown()

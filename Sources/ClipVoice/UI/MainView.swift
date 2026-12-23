@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Observes nothing itself, so live speech text does not re-run the history search.
 struct MainView: View {
-    let history: HistoryModel
+    let store: HistoryStore
     let state: AppState
     let settings: AppSettings
     let actions: AppActions
@@ -11,9 +11,10 @@ struct MainView: View {
     var body: some View {
         VStack(spacing: 0) {
             MainHeaderView(state: state, settings: settings, actions: actions)
+            MainLockedView(store: store)
             MainSetupView(state: state, actions: actions)
             Divider()
-            MainHistoryView(history: history, settings: settings, actions: actions)
+            MainHistoryView(history: store.model, settings: settings, actions: actions)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -124,6 +125,36 @@ private struct MainHeaderView: View {
     }
 }
 
+// MARK: - Locked history
+
+/// The message can arrive long after launch, when the user answers a Keychain prompt.
+private struct MainLockedView: View {
+    @ObservedObject var store: HistoryStore
+
+    var body: some View {
+        if let message = store.lockedMessage {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "lock.trianglebadge.exclamationmark")
+                    .foregroundStyle(.red)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Your saved history is locked")
+                        .font(.headline)
+                    Text(message)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.bottom, 14)
+        }
+    }
+}
+
 // MARK: - Setup
 
 private struct MainSetupView: View {
@@ -144,7 +175,7 @@ private struct MainSetupView: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 ForEach(missing) { kind in
-                    row(kind)
+                    MainPermissionRow(kind: kind, state: state.permissions[kind], actions: actions)
                 }
             }
             .padding(14)
@@ -155,12 +186,22 @@ private struct MainSetupView: View {
         }
     }
 
-    private func row(_ kind: PermissionKind) -> some View {
-        let denied = state.permissions[kind] == .denied
-        return HStack(spacing: 10) {
+}
+
+/// Also used by the guide.
+struct MainPermissionRow: View {
+    let kind: PermissionKind
+    /// nil until the app's first check.
+    let state: PermissionState?
+    let actions: AppActions
+
+    var body: some View {
+        let denied = state == .denied
+        let granted = state == .granted
+        HStack(spacing: 10) {
             Image(systemName: symbol(kind))
                 .frame(width: 22)
-                .foregroundStyle(.orange)
+                .foregroundStyle(granted ? Color.secondary : Color.orange)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(kind.title)
@@ -171,10 +212,16 @@ private struct MainSetupView: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            Button(denied ? "Open Settings…" : "Allow…") {
-                actions.requestPermission(kind)
+            if granted {
+                Label("Allowed", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .accessibilityLabel("\(kind.title) is allowed")
+            } else {
+                Button(denied ? "Open Settings…" : "Allow…") {
+                    actions.requestPermission(kind)
+                }
+                .accessibilityLabel(denied ? "Open Settings for \(kind.title)" : "Allow \(kind.title)")
             }
-            .accessibilityLabel(denied ? "Open Settings for \(kind.title)" : "Allow \(kind.title)")
         }
     }
 
@@ -226,7 +273,7 @@ private struct MainHistoryView: View {
 
     var body: some View {
         if history.items.isEmpty && history.pins.isEmpty {
-            MainEmptyView(settings: settings)
+            MainEmptyView(settings: settings, showGuide: { actions.showGuide() })
         } else {
             VStack(spacing: 0) {
                 searchBar
@@ -344,17 +391,6 @@ private struct MainClipRow: View {
         self.actions = actions
     }
 
-    private var time: String {
-        Calendar.current.isDateInToday(item.date)
-            ? item.date.formatted(date: .omitted, time: .shortened)
-            : item.date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private var caption: String {
-        if let app = item.sourceApp, !app.isEmpty { return "\(app) · \(time)" }
-        return time
-    }
-
     var body: some View {
         HStack(spacing: 12) {
             Text(label)
@@ -368,7 +404,7 @@ private struct MainClipRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 ClipContentView(item: item, maxLength: 240)
-                Text(caption)
+                Text(ClipContentView.caption(item))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -447,6 +483,12 @@ private struct MainClipRow: View {
 
 private struct MainEmptyView: View {
     @ObservedObject var settings: AppSettings
+    let showGuide: () -> Void
+
+    init(settings: AppSettings, showGuide: @escaping () -> Void) {
+        self.settings = settings
+        self.showGuide = showGuide
+    }
 
     private var steps: [String] {
         var result: [String] = []
@@ -493,6 +535,8 @@ private struct MainEmptyView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Button("Show Guide", action: showGuide)
             }
             .frame(maxWidth: 380)
             .padding(24)
