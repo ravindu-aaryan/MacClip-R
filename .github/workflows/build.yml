@@ -21,8 +21,15 @@ jobs:
       - name: Package app
         run: |
           bash scripts/build_app.sh
+          lipo -archs build/ClipVoice.app/Contents/MacOS/ClipVoice
+          codesign --verify --strict build/ClipVoice.app
+          # ditto keeps the executable bit and the signature, which upload-artifact would drop.
           ditto -c -k --keepParent build/ClipVoice.app ClipVoice-app.zip
+      # archive: false stores ClipVoice-app.zip as is, so the download from the Actions page is the app zip itself.
       - uses: actions/upload-artifact@v4
         with:
           name: ClipVoice-app
           path: ClipVoice-app.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
