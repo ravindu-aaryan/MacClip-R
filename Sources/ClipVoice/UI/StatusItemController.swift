@@ -57,6 +57,18 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         listening.state = settings.listeningEnabled ? .on : .off
         menu.addItem(listening)
 
+        if settings.listeningEnabled {
+            let isPaused = state.listening == .paused
+            let pause = makeItem(isPaused ? "Resume Listening" : "Pause Listening", nil,
+                                 isPaused ? #selector(resumeListening) : #selector(pauseListening))
+            // There is nothing to pause while the model loads or listening has failed.
+            switch state.listening {
+            case .preparing, .failed, .off: pause.isEnabled = false
+            case .ready, .listening, .paused: break
+            }
+            menu.addItem(pause)
+        }
+
         menu.addItem(.separator())
         menu.addItem(makeItem("Show List", "list.number", #selector(showList)))
         menu.addItem(.separator())
@@ -95,6 +107,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleListening() { actions.setListeningEnabled(!settings.listeningEnabled) }
+    @objc private func pauseListening() { actions.setListeningPaused(true) }
+    @objc private func resumeListening() { actions.setListeningPaused(false) }
     @objc private func showList() { actions.perform(.showList) }
     @objc private func takeScreenshot() { actions.perform(.screenshot) }
     @objc private func changeArea() { actions.perform(.changeArea) }

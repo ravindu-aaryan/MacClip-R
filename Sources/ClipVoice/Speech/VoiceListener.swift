@@ -13,6 +13,7 @@ final class VoiceListener: VoiceListening {
 
     private let settings: AppSettings
     private let phrases: [String]
+    private let parser = CommandParser()
     private let microphone = SpeechMicrophone()
 
     private var isStarted = false
@@ -140,7 +141,8 @@ final class VoiceListener: VoiceListening {
 
     private func makeSession(_ model: SpeechModel) -> SpeechSession {
         let session = SpeechSession(model: model)
-        session.run(format: model.format, phrases: phrases)
+        let areaPhrases = settings.namedAreas.map { "screenshot \($0.name)" }
+        session.run(format: model.format, phrases: areaPhrases + phrases)
         return session
     }
 
@@ -316,11 +318,20 @@ final class VoiceListener: VoiceListening {
         stableText = phrase.text
         onPartial?(phrase.text)
         stableTask?.cancel()
+        let pause = pauseAfter(phrase.text)
         stableTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(800))
+            try? await Task.sleep(for: .seconds(pause))
             guard !Task.isCancelled else { return }
             self?.emitLivePhrase()
         }
+    }
+
+    /// Seconds of silence that end this phrase. A command that no further word can change needs less.
+    private func pauseAfter(_ text: String) -> Double {
+        let context = CommandContext(mode: .always,
+                                     wakeWordRequired: settings.wakeWordEnabled,
+                                     areaNames: settings.namedAreas.map(\.name))
+        return parser.isFinished(text, context: context) ? min(settings.phrasePause, 0.5) : settings.phrasePause
     }
 
     private var livePhrase: [SpeechSegment] {
