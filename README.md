@@ -115,10 +115,10 @@ Numbers are counted from the newest item: 1 is the newest, and it is the first i
 | "cancel", "cancel it", "cancel that" | Stops drawing an area. Otherwise closes the screenshot strip, or the list if no strip is open |
 | "open screenshot", "open screenshots", "show my last screenshots" | Shows recent screenshots you can drag into other apps |
 | "edit screenshot", "mark up the last screenshot", "annotate screenshot" | Opens the latest screenshot for markup |
-| "save this area as chat", "save screenshot area as chat" | Saves the area you are drawing under a name of 1 to 3 words. Still being built |
-| "screenshot of chat", "take a screenshot of the chat area" | Takes a screenshot of a saved area by name. Still being built |
-| "delete area chat", "forget the chat area" | Deletes a saved area by name. Still being built |
-| "copy text from the last screenshot", "copy screenshot text" | Copies the text read from a screenshot. Still being built |
+| "save this area as chat", "save screenshot area as chat" | Saves the area you are drawing under a name of 1 to 3 words |
+| "screenshot of chat", "take a screenshot of the chat area" | Takes a screenshot of a saved area by name |
+| "delete area chat", "forget the chat area" | Deletes a saved area by name |
+| "copy text from the last screenshot", "copy screenshot text" | Copies the text read from a screenshot |
 
 Commands marked "Still being built" are recognised, but ClipVoice answers "This command is not ready yet." until their feature ships.
 
