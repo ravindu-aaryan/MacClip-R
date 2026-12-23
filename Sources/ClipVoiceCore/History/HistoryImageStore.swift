@@ -44,6 +44,32 @@ public struct HistoryImageStore: Sendable {
         }
     }
 
+    var containsSealedFiles: Bool {
+        fileURLs().contains(where: HistorySealedFormat.isSealedFile)
+    }
+
+    /// Re-writes files from before encryption. A file that fails stays as it was.
+    func sealPlainFiles() {
+        let manager = FileManager.default
+        for url in fileURLs() where !HistorySealedFormat.isSealedFile(url) {
+            guard let data = try? Data(contentsOf: url), let sealed = try? sealer.seal(data),
+                  sealed.starts(with: HistorySealedFormat.prefix) else { continue }
+            let temporary = folder.appendingPathComponent(".image-\(UUID().uuidString).tmp", isDirectory: false)
+            guard manager.createFile(atPath: temporary.path, contents: sealed,
+                                     attributes: [.posixPermissions: 0o600]),
+                  rename(temporary.path, url.path) == 0 else {
+                try? manager.removeItem(at: temporary)
+                continue
+            }
+        }
+    }
+
+    private func fileURLs() -> [URL] {
+        let stored = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return stored.filter { $0.hasSuffix(".png") }
+            .map { folder.appendingPathComponent($0, isDirectory: false) }
+    }
+
     /// Bytes on disk; 0 if the file is missing.
     func size(of fileName: String) -> Int {
         let path = folder.appendingPathComponent(fileName, isDirectory: false).path

@@ -20,7 +20,13 @@ struct SettingsHistorySection: View {
         Section("Clipboard") {
             SettingsNumberRow(title: "Maximum items", value: $settings.historyLimit,
                               range: AppSettings.historyLimitRange, step: 10)
-            SettingsNote("Lowering this removes the oldest items. The history is stored unencrypted on this Mac.")
+            SettingsNote("Lowering this removes the oldest items.")
+            Picker("Delete old items", selection: $settings.historyExpiry) {
+                ForEach(HistoryExpiry.allCases, id: \.self) { expiry in
+                    Text(expiry.title).tag(expiry)
+                }
+            }
+            SettingsNote("Encrypted on this Mac. Pinned items are not deleted.")
             LabeledContent("Clipboard box opacity") {
                 Slider(value: $settings.clipboardOpacity, in: 0...1)
                     .frame(width: 180)

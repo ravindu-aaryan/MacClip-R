@@ -20,6 +20,26 @@ private final class HistoryImageJob: @unchecked Sendable {
     }
 }
 
+/// What was found on disk.
+private struct HistoryLoad: Sendable {
+    var archive: HistoryArchive
+    /// Set when the files must not be touched.
+    var lockedMessage: String?
+    /// The history file is still plain and has to be saved sealed.
+    var needsSave = false
+}
+
+/// A load that may be waiting for the user to answer a Keychain prompt.
+private final class HistoryLoadJob: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: HistoryLoad?
+
+    var result: HistoryLoad? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 /// A copy that waits for an earlier image, so entries are added in copy order.
 private struct HistoryPendingCopy {
     enum Source {
@@ -33,10 +53,14 @@ private struct HistoryPendingCopy {
     let sourceBundleID: String?
 }
 
-/// Watches the pasteboard, keeps the history and saves it. Clipboard text is never logged.
+/// Watches the pasteboard, keeps the history and saves it encrypted. Clipboard text is never logged.
 @MainActor
-public final class HistoryStore: HistoryStoring {
+public final class HistoryStore: HistoryStoring, ObservableObject {
     public let model = HistoryModel()
+
+    /// Set when the saved history could not be opened. Then nothing on disk is moved, changed or
+    /// deleted, and this session's history stays in memory.
+    @Published public private(set) var lockedMessage: String?
 
     /// Images with more data than this are not stored.
     var maximumImageBytes = 50_000_000
@@ -59,19 +83,29 @@ public final class HistoryStore: HistoryStoring {
     private var saveTask: Task<Void, Never>?
     private var hasUnsavedChanges = false
     private var limitObserver: AnyCancellable?
+    private var expiryObserver: AnyCancellable?
+    private var expiry = HistoryExpiry.never
+    private var expiryTimer: Timer?
+    /// Set until the saved history has been read; nothing is saved before that.
+    private var loading: HistoryLoadJob?
+    private var clearedWhileLoading = false
     /// Serial, for saving, writing images and removing unused ones, so that clean-up
     /// can never run while a capture is writing its file.
     private let diskQueue = DispatchQueue(label: "com.clipvoice.history.disk", qos: .userInitiated)
 
     public init(settings: AppSettings,
-                persistence: HistoryPersistence = HistoryPersistence(),
+                persistence: HistoryPersistence? = nil,
                 pasteboard: PasteboardReading? = nil,
-                images: HistoryImageStore = HistoryImageStore(),
+                images: HistoryImageStore? = nil,
                 frontmostApp: @escaping @MainActor () -> (name: String?, bundleID: String?) = {
                     let app = NSWorkspace.shared.frontmostApplication
                     return (app?.localizedName, app?.bundleIdentifier)
                 }) {
         let reader: PasteboardReading = pasteboard ?? GeneralPasteboardReader()
+        // One sealer for both, so the key is asked for once.
+        let sealer = KeychainSealer()
+        let persistence = persistence ?? HistoryPersistence(sealer: sealer)
+        let images = images ?? HistoryImageStore(sealer: sealer)
         self.settings = settings
         self.images = images
         self.frontmostApp = frontmostApp
@@ -79,16 +113,108 @@ public final class HistoryStore: HistoryStoring {
         // The windows load thumbnails through this.
         HistoryImageStore.current = images
         self.pasteboard = reader
-        let archive = persistence.load()
-        list = HistoryList(items: archive.items, limit: settings.historyLimit)
+        list = HistoryList(limit: settings.historyLimit)
         lastChangeCount = reader.changeCount
-        model.items = list.items
-        pins = archive.pins.sorted { $0.number < $1.number }
-        model.pins = pins
+
+        let job = HistoryLoadJob()
+        loading = job
+        if persistence.sealer is any HistoryKeyUnlocking {
+            // macOS may ask before giving out the key; the app must not freeze meanwhile.
+            Self.load(persistence, images, into: job, on: diskQueue) { [weak self] in
+                MainActor.assumeIsolated { self?.applyLoad() }
+            }
+        } else {
+            job.result = Self.read(persistence, images)
+            applyLoad()
+        }
+
         limitObserver = settings.$historyLimit.sink { [weak self] limit in
             self?.list.setLimit(limit)
             self?.commit()
         }
+        expiryObserver = settings.$historyExpiry.sink { [weak self] expiry in
+            self?.expiry = expiry
+            self?.removeExpired()
+        }
+    }
+
+    /// Waits for the saved history to be read.
+    func finishLoading() {
+        Self.wait(for: diskQueue)
+        applyLoad()
+    }
+
+    /// Puts the saved history below what was copied while it was being read.
+    private func applyLoad() {
+        guard let loaded = loading?.result else { return }
+        loading = nil
+        let session = list.items
+        let sessionPins = pins
+        let saved = loaded.archive
+        list = HistoryList(items: clearedWhileLoading ? [] : saved.items, limit: settings.historyLimit)
+        pins = saved.pins.sorted { $0.number < $1.number }
+        model.items = list.items
+        model.pins = pins
+        for item in session.reversed() {
+            list.add(content: item.content, date: item.date, sourceApp: item.sourceApp,
+                     sourceBundleID: item.sourceBundleID)
+        }
+        for pin in sessionPins {
+            addPin(pin.item)
+        }
+        lockedMessage = loaded.lockedMessage
+        if loaded.needsSave || clearedWhileLoading { hasUnsavedChanges = true }
+        expiry = settings.historyExpiry
+        removeExpired()
+        commit()
+        if hasUnsavedChanges { scheduleSave() }
+    }
+
+    /// Drops unpinned entries that are older than the setting allows.
+    func removeExpired(now: Date = Date()) {
+        guard let interval = expiry.interval else { return }
+        list.removeOlder(than: now.addingTimeInterval(-interval))
+        commit()
+    }
+
+    // nonisolated: runs on the disk queue.
+    private nonisolated static func load(_ persistence: HistoryPersistence, _ images: HistoryImageStore,
+                                         into job: HistoryLoadJob, on queue: DispatchQueue,
+                                         done: @escaping @Sendable () -> Void) {
+        queue.async {
+            job.result = Self.read(persistence, images)
+            DispatchQueue.main.async(execute: done)
+        }
+    }
+
+    private nonisolated static func read(_ persistence: HistoryPersistence,
+                                         _ images: HistoryImageStore) -> HistoryLoad {
+        let sealer = persistence.sealer as? any HistoryKeyUnlocking
+        if let sealer {
+            do {
+                // A new key only when nothing on disk was sealed with an older one.
+                try sealer.unlock(mayCreate: !persistence.hasSealedFiles && !images.containsSealedFiles)
+            } catch {
+                // A plain file can still be shown, but not touched.
+                let message = error as? HistoryKeyError == .missing
+                    ? "The key for the saved history is not in the Keychain, so the history was not opened "
+                        + "or changed. New copies are kept only until you quit. To start over, move "
+                        + "history.json and HistoryImages out of Library/Application Support/ClipVoice."
+                    : "ClipVoice could not get its key from the Keychain, so the saved history was not changed. "
+                        + "New copies are kept only until you quit. Restart ClipVoice and choose Always Allow."
+                return HistoryLoad(archive: persistence.read(movingUnreadable: false).archive,
+                                   lockedMessage: message)
+            }
+        }
+        let contents = persistence.read(movingUnreadable: true)
+        if contents.isLocked {
+            return HistoryLoad(archive: contents.archive,
+                               lockedMessage: "The saved history could not be opened and was not changed. "
+                                   + "New copies are kept only until you quit.")
+        }
+        guard sealer != nil else { return HistoryLoad(archive: contents.archive) }
+        images.sealPlainFiles()
+        return HistoryLoad(archive: contents.archive, needsSave: contents.isPlain)
     }
 
     public func start() {
@@ -103,11 +229,26 @@ public final class HistoryStore: HistoryStoring {
         }
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+
+        removeExpired()
+        expiryTimer?.invalidate()
+        let cleanUp = Timer(timeInterval: 600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.removeExpired()
+            }
+        }
+        RunLoop.main.add(cleanUp, forMode: .common)
+        expiryTimer = cleanUp
     }
 
     public func stop() {
         pollTimer?.invalidate()
         pollTimer = nil
+        expiryTimer?.invalidate()
+        expiryTimer = nil
+        // Quitting must not wait for an unanswered Keychain prompt. Nothing has been written yet.
+        if let loading, loading.result == nil { return }
+        applyLoad()
         finishImages()
         saveTask?.cancel()
         saveTask = nil
@@ -136,6 +277,8 @@ public final class HistoryStore: HistoryStoring {
         let isFiles = types.contains(.fileURL)
         let isText = !isFiles && types.contains(.string)
         guard isFiles || isText || types.contains(.png) || types.contains(.tiff) else { return }
+        // Images are only kept as files, and nothing is written while the history is locked.
+        guard isFiles || isText || lockedMessage == nil else { return }
 
         let app = frontmostApp()
         if let bundleID = app.bundleID, settings.ignoredApps.contains(where: { $0.bundleID == bundleID }) {
@@ -245,6 +388,7 @@ public final class HistoryStore: HistoryStoring {
     }
 
     public func clear() {
+        if loading != nil { clearedWhileLoading = true }
         pending.removeAll()
         list.clear()
         commit()
@@ -284,6 +428,14 @@ public final class HistoryStore: HistoryStoring {
     @discardableResult
     public func pinItem(id: UUID) -> Int? {
         guard let item = list.items.first(where: { $0.id == id }) else { return nil }
+        let number = addPin(item)
+        commit()
+        return number
+    }
+
+    /// Pins a copy under the lowest free number, unless the same content is pinned already.
+    @discardableResult
+    private func addPin(_ item: ClipItem) -> Int? {
         if let existing = pins.first(where: { HistoryList.isSameContent($0.item.content, item.content) }) {
             return existing.number
         }
@@ -291,7 +443,6 @@ public final class HistoryStore: HistoryStoring {
         guard let number = (1...99).first(where: { !used.contains($0) }) else { return nil }
         pins.append(PinnedClip(number: number, item: item))
         pins.sort { $0.number < $1.number }
-        commit()
         return number
     }
 
@@ -309,6 +460,10 @@ public final class HistoryStore: HistoryStoring {
         if list.items != model.items { model.items = list.items }
         if pins != model.pins { model.pins = pins }
         hasUnsavedChanges = true
+        scheduleSave()
+    }
+
+    private func scheduleSave() {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -318,7 +473,7 @@ public final class HistoryStore: HistoryStoring {
     }
 
     private func enqueueSave() {
-        guard hasUnsavedChanges else { return }
+        guard hasUnsavedChanges, loading == nil, lockedMessage == nil else { return }
         hasUnsavedChanges = false
         let archive = HistoryArchive(items: list.items, pins: pins)
         // While an image is on its way its file is not in the list yet, so clean up another time.

@@ -65,6 +65,11 @@ public struct HistoryList: Equatable, Sendable {
         items.removeAll { $0.id == id }
     }
 
+    /// Removes entries last copied before `date`.
+    mutating func removeOlder(than date: Date) {
+        items.removeAll { $0.date < date }
+    }
+
     public mutating func clear() {
         items.removeAll()
     }
