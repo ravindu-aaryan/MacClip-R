@@ -71,7 +71,10 @@ extension AppCoordinator {
     func changeArea() async throws {
         // Our own windows must not cover what the user wants to select.
         let keyWindow = NSApplication.shared.keyWindow
-        let hidden = [main.window, prefs.window].compactMap { $0 }.filter { $0.isVisible }
+        // An editor that shows a question stays, because hiding a window with a sheet confuses AppKit.
+        let editors = NSApplication.shared.orderedWindows.reversed()
+            .filter { $0 is MarkupWindow && $0.attachedSheet == nil }
+        let hidden = ([main.window, prefs.window].compactMap { $0 } + editors).filter { $0.isVisible }
         for window in hidden { window.orderOut(nil) }
         defer {
             for window in hidden { window.orderFront(nil) }

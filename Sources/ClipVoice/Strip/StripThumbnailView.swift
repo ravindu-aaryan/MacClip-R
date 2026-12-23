@@ -8,6 +8,7 @@ final class StripThumbnailView: NSView, NSDraggingSource {
     let item: ScreenshotItem
     var thumbnail: NSImage? { didSet { needsDisplay = true } }
     var onCopyText: ((ScreenshotItem) -> Void)?
+    var onEdit: ((ScreenshotItem) -> Void)?
 
     private static let dragThreshold: CGFloat = 4
     private static let labelHeight: CGFloat = 16
@@ -51,7 +52,7 @@ final class StripThumbnailView: NSView, NSDraggingSource {
         let isToday = Calendar.current.isDateInToday(item.date)
         let text = (isToday ? Self.timeFormatter : Self.dateFormatter).string(from: item.date)
         timeLabel.stringValue = text
-        setAccessibilityLabel("Screenshot, \(text)")
+        setAccessibilityLabel("\(item.editedFrom == nil ? "Screenshot" : "Edited screenshot"), \(text)")
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -110,6 +111,21 @@ final class StripThumbnailView: NSView, NSDraggingSource {
         NSColor.separatorColor.setStroke()
         clip.lineWidth = 0.5
         clip.stroke()
+        if item.editedFrom != nil { drawEditedBadge(on: rect) }
+    }
+
+    /// A small pencil in the corner marks an edited copy.
+    private func drawEditedBadge(on rect: NSRect) {
+        let badge = NSRect(x: rect.maxX - 21, y: rect.minY + 3, width: 18, height: 18)
+        NSColor.black.withAlphaComponent(0.65).setFill()
+        NSBezierPath(ovalIn: badge).fill()
+        let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+        guard let pencil = NSImage(systemSymbolName: "pencil", accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return }
+        pencil.draw(in: NSRect(x: badge.midX - pencil.size.width / 2, y: badge.midY - pencil.size.height / 2,
+                               width: pencil.size.width, height: pencil.size.height),
+                    from: .zero, operation: .sourceOver, fraction: 1)
     }
 
     private func drawPlaceholder() {
@@ -203,6 +219,7 @@ final class StripThumbnailView: NSView, NSDraggingSource {
         menu.autoenablesItems = false
         let entries: [(String, Selector)] = [
             ("Open", #selector(openFile)),
+            ("Edit", #selector(editImage)),
             ("Copy Text", #selector(copyImageText)),
             ("Show in Finder", #selector(showInFinder)),
         ]
@@ -218,6 +235,11 @@ final class StripThumbnailView: NSView, NSDraggingSource {
     @objc private func copyImageText() {
         guard fileExists else { return }
         onCopyText?(item)
+    }
+
+    @objc private func editImage() {
+        guard fileExists else { return }
+        onEdit?(item)
     }
 
     @objc private func openFile() {

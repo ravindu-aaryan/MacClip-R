@@ -13,7 +13,7 @@ final class ScreenshotStripController: ScreenshotStripPresenting {
         didSet { stripView.showsSettingsButton = onOpenSettings != nil }
     }
 
-    /// Called from a thumbnail's menu: "Copy Text"; U8 adds "Edit".
+    /// Called from a thumbnail's menu: "Copy Text" and "Edit".
     var onCopyText: ((ScreenshotItem) -> Void)?
     var onEdit: ((ScreenshotItem) -> Void)?
 
@@ -93,6 +93,7 @@ final class ScreenshotStripController: ScreenshotStripPresenting {
         place(on: screen)
         for view in stripView.thumbnailViews {
             view.onCopyText = { [weak self] item in self?.onCopyText?(item) }
+            view.onEdit = { [weak self] item in self?.onEdit?(item) }
         }
         for view in stripView.thumbnailViews where view.thumbnail == nil {
             thumbnails.load(view.item) { [weak view] image in
