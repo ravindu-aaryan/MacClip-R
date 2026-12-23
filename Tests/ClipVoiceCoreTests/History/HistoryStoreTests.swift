@@ -9,10 +9,37 @@ private final class FakePasteboard: PasteboardReading {
     var accessBehavior: NSPasteboard.AccessBehavior = .alwaysAllow
     var string: String?
     var reads = 0
+    var files: [URL] = []
+    var image: Data?
+    var fileReads = 0
+    var imageReads = 0
 
     func readString() -> String? {
         reads += 1
         return string
+    }
+
+    func readFileURLs() -> [URL] {
+        fileReads += 1
+        return files
+    }
+
+    func readImage() -> Data? {
+        imageReads += 1
+        return image
+    }
+
+    func copy(image data: Data) {
+        changeCount += 1
+        image = data
+        types = [.tiff, .png]
+    }
+
+    func copy(files urls: [URL]) {
+        changeCount += 1
+        files = urls
+        string = urls.map(\.lastPathComponent).joined(separator: "\n")
+        types = [.fileURL, .string]
     }
 
     func copy(_ text: String, extra: Set<NSPasteboard.PasteboardType> = []) {
@@ -23,6 +50,11 @@ private final class FakePasteboard: PasteboardReading {
 }
 
 @MainActor
+private final class FakeFrontmost {
+    var bundleID: String?
+}
+
+@MainActor
 final class HistoryStoreTests: XCTestCase {
     private struct Fixture {
         let store: HistoryStore
@@ -30,6 +62,21 @@ final class HistoryStoreTests: XCTestCase {
         let settings: AppSettings
         let persistence: HistoryPersistence
         let file: URL
+        let folder: URL
+        let images: HistoryImageStore
+        let imageFolder: URL
+        let frontmost: FakeFrontmost
+
+        @MainActor
+        func makeStore() -> HistoryStore {
+            let frontmost = self.frontmost
+            return HistoryStore(settings: settings, persistence: persistence, pasteboard: pasteboard,
+                                images: images, frontmostApp: { ("App", frontmost.bundleID) })
+        }
+
+        func imageFiles() -> [String] {
+            (try? FileManager.default.contentsOfDirectory(atPath: imageFolder.path)) ?? []
+        }
     }
 
     private func makeFixture() throws -> Fixture {
@@ -44,9 +91,25 @@ final class HistoryStoreTests: XCTestCase {
         let persistence = HistoryPersistence(fileURL: file)
         let pasteboard = FakePasteboard()
         let settings = AppSettings(defaults: defaults)
-        let store = HistoryStore(settings: settings, persistence: persistence, pasteboard: pasteboard)
+        let imageFolder = folder.appendingPathComponent("images", isDirectory: true)
+        let images = HistoryImageStore(folder: imageFolder)
+        let frontmost = FakeFrontmost()
+        let store = HistoryStore(settings: settings, persistence: persistence, pasteboard: pasteboard,
+                                 images: images, frontmostApp: { ("App", frontmost.bundleID) })
         return Fixture(store: store, pasteboard: pasteboard, settings: settings,
-                       persistence: persistence, file: file)
+                       persistence: persistence, file: file, folder: folder, images: images,
+                       imageFolder: imageFolder, frontmost: frontmost)
+    }
+
+    private func picture(red: CGFloat, tiff: Bool = false) throws -> Data {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 4, height: 3, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: red, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 4, height: 3))
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        if tiff { return try XCTUnwrap(bitmap.tiffRepresentation) }
+        return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
     }
 
     func testCapturesEachChangeOnce() throws {
@@ -81,9 +144,9 @@ final class HistoryStoreTests: XCTestCase {
     func testNonTextIsNotRead() throws {
         let f = try makeFixture()
         f.pasteboard.changeCount += 1
-        f.pasteboard.types = [.png]
+        f.pasteboard.types = [.pdf]
         f.store.captureNow(userInitiated: true)
-        XCTAssertEqual(f.pasteboard.reads, 0)
+        XCTAssertEqual(f.pasteboard.reads + f.pasteboard.fileReads + f.pasteboard.imageReads, 0)
     }
 
     func testChangeSeenWhileClipboardIsStillEmptyIsReadLater() throws {
@@ -140,7 +203,7 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(f.persistence.load().items, f.store.model.items)
         let attributes = try FileManager.default.attributesOfItem(atPath: f.file.path)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
-        let reopened = HistoryStore(settings: f.settings, persistence: f.persistence, pasteboard: f.pasteboard)
+        let reopened = f.makeStore()
         XCTAssertEqual(reopened.model.items.map(\.text), ["a", "b"])
     }
 
@@ -169,7 +232,7 @@ final class HistoryStoreTests: XCTestCase {
                                                 withIntermediateDirectories: true)
         try Data(old.utf8).write(to: f.file)
 
-        let store = HistoryStore(settings: f.settings, persistence: f.persistence, pasteboard: f.pasteboard)
+        let store = f.makeStore()
         XCTAssertEqual(store.model.items.map(\.text), ["first", "second"])
         XCTAssertEqual(store.model.items.first?.id.uuidString, id)
         XCTAssertEqual(store.model.items.first?.sourceApp, "Notes")
@@ -186,7 +249,7 @@ final class HistoryStoreTests: XCTestCase {
         let f = try makeFixture()
         let pin = PinnedClip(number: 2, item: ClipItem(text: "pinned", date: Date(timeIntervalSince1970: 1000)))
         try f.persistence.save(HistoryArchive(pins: [pin]))
-        let store = HistoryStore(settings: f.settings, persistence: f.persistence, pasteboard: f.pasteboard)
+        let store = f.makeStore()
         XCTAssertEqual(store.pin(number: 2), pin)
         XCTAssertNil(store.pin(number: 1))
         store.addText("new", sourceApp: nil)
@@ -194,5 +257,186 @@ final class HistoryStoreTests: XCTestCase {
         store.addText("newer", sourceApp: nil)
         store.stop()
         XCTAssertEqual(f.persistence.load().pins, [pin])
+    }
+
+    func testTypeChoice() throws {
+        let f = try makeFixture()
+        f.pasteboard.copy(files: [URL(fileURLWithPath: "/tmp/a.txt")])
+        f.store.captureNow(userInitiated: false)
+        XCTAssertEqual(f.pasteboard.reads, 0)
+        XCTAssertEqual(f.store.model.items.first?.content, .files([URL(fileURLWithPath: "/tmp/a.txt")]))
+
+        f.pasteboard.copy("text wins", extra: [.png, .tiff])
+        f.store.captureNow(userInitiated: false)
+        XCTAssertEqual(f.pasteboard.imageReads, 0)
+        XCTAssertEqual(f.store.model.items.first?.content, .text("text wins"))
+
+        f.pasteboard.copy(image: try picture(red: 1, tiff: true))
+        f.store.captureNow(userInitiated: false)
+        f.store.finishImages()
+        guard case .image(let image) = f.store.model.items.first?.content else { return XCTFail("no image") }
+        XCTAssertEqual(image.width, 4)
+        XCTAssertEqual(image.height, 3)
+        XCTAssertEqual(try f.images.load(image.fileName).prefix(4), Data([0x89, 0x50, 0x4E, 0x47]))
+        XCTAssertEqual(f.store.model.items.first?.sourceApp, "App")
+    }
+
+    func testCopyOrderIsKeptWhileAnImageIsWritten() throws {
+        let f = try makeFixture()
+        f.pasteboard.copy(image: try picture(red: 1))
+        f.store.captureNow(userInitiated: false)
+        f.pasteboard.copy("after")
+        f.store.captureNow(userInitiated: false)
+        f.store.finishImages()
+        XCTAssertEqual(f.store.model.items.map(\.text), ["after", ""])
+    }
+
+    func testDuplicatesPerKindKeepTheID() throws {
+        let f = try makeFixture()
+        let files = [URL(fileURLWithPath: "/tmp/a"), URL(fileURLWithPath: "/tmp/b")]
+        let png = try picture(red: 1)
+        for _ in 1...2 {
+            f.pasteboard.copy("t")
+            f.store.captureNow(userInitiated: false)
+            f.pasteboard.copy(files: files)
+            f.store.captureNow(userInitiated: false)
+            f.pasteboard.copy(image: png)
+            f.store.captureNow(userInitiated: false)
+            f.store.finishImages()
+        }
+        XCTAssertEqual(f.store.model.items.count, 3)
+        let id = f.store.model.items[2].id
+        f.pasteboard.copy("t")
+        f.store.captureNow(userInitiated: false)
+        XCTAssertEqual(f.store.model.items.first?.id, id)
+        f.store.stop()
+        XCTAssertEqual(f.imageFiles().count, 1)
+    }
+
+    func testPinNumbersAreStableAndReused() throws {
+        let f = try makeFixture()
+        for text in ["c", "b", "a"] { f.store.addText(text, sourceApp: nil) }
+        let ids = f.store.model.items.map(\.id)
+        XCTAssertEqual(f.store.pinItem(id: ids[0]), 1)
+        XCTAssertEqual(f.store.pinItem(id: ids[1]), 2)
+        XCTAssertEqual(f.store.pinItem(id: ids[2]), 3)
+        XCTAssertEqual(f.store.pinItem(id: ids[1]), 2)
+        XCTAssertNil(f.store.pinItem(id: UUID()))
+        XCTAssertTrue(f.store.unpin(number: 2))
+        XCTAssertFalse(f.store.unpin(number: 2))
+        XCTAssertEqual(f.store.model.pins.map(\.number), [1, 3])
+        XCTAssertEqual(f.store.pinItem(id: ids[1]), 2)
+        XCTAssertEqual(f.store.model.pins.map(\.number), [1, 2, 3])
+        XCTAssertEqual(f.store.model.items.map(\.id), ids)
+        f.store.remove(id: ids[0])
+        XCTAssertEqual(f.store.pin(number: 1)?.item.text, "a")
+        XCTAssertNotEqual(f.store.pin(number: 1)?.id, ids[0])
+        f.store.stop()
+        XCTAssertEqual(f.makeStore().model.pins, f.store.model.pins)
+    }
+
+    func testPinsSurviveClearAndLimit() throws {
+        let f = try makeFixture()
+        f.store.addText("keep", sourceApp: nil)
+        XCTAssertEqual(f.store.pinItem(id: f.store.model.items[0].id), 1)
+        for number in 1...12 { f.store.addText("\(number)", sourceApp: nil) }
+        f.settings.historyLimit = 10
+        XCTAssertEqual(f.store.pin(number: 1)?.item.text, "keep")
+        f.store.clear()
+        XCTAssertTrue(f.store.model.items.isEmpty)
+        XCTAssertEqual(f.store.model.pins.map(\.item.text), ["keep"])
+    }
+
+    func testIgnoredAppIsNeverRead() throws {
+        let f = try makeFixture()
+        f.settings.ignoredApps = [IgnoredApp(bundleID: "com.example.secret", name: "Secret")]
+        f.frontmost.bundleID = "com.example.secret"
+        f.pasteboard.copy("secret")
+        f.store.captureNow(userInitiated: true)
+        f.pasteboard.copy(files: [URL(fileURLWithPath: "/tmp/a")])
+        f.store.captureNow(userInitiated: true)
+        f.pasteboard.copy(image: try picture(red: 1))
+        f.store.captureNow(userInitiated: true)
+        // Marked as seen: switching apps does not read it afterwards.
+        f.frontmost.bundleID = "com.example.other"
+        f.store.captureNow(userInitiated: true)
+        XCTAssertEqual(f.pasteboard.reads + f.pasteboard.fileReads + f.pasteboard.imageReads, 0)
+        f.pasteboard.copy("fine")
+        f.store.captureNow(userInitiated: false)
+        XCTAssertEqual(f.store.model.items.first?.sourceBundleID, "com.example.other")
+    }
+
+    func testUnusedImageFilesAreRemoved() throws {
+        let f = try makeFixture()
+        for red in [0.2, 0.6, 1.0] {
+            f.pasteboard.copy(image: try picture(red: red))
+            f.store.captureNow(userInitiated: false)
+        }
+        f.store.finishImages()
+        XCTAssertEqual(f.store.model.items.count, 3)
+        f.store.pinItem(id: f.store.model.items[1].id)
+        f.store.clear()
+        f.store.stop()
+        guard case .image(let pinned) = f.store.pin(number: 1)?.item.content else { return XCTFail("no pin") }
+        XCTAssertEqual(f.imageFiles(), [pinned.fileName])
+    }
+
+    func testImageSizeLimits() throws {
+        let f = try makeFixture()
+        let png = try picture(red: 0.1)
+        f.store.maximumImageBytes = png.count - 1
+        f.pasteboard.copy(image: png)
+        f.store.captureNow(userInitiated: false)
+        f.store.finishImages()
+        XCTAssertTrue(f.store.model.items.isEmpty)
+
+        f.store.maximumImageBytes = 1_000_000
+        f.store.totalImageBytes = png.count * 2 + png.count / 2
+        for red in [0.2, 0.6, 1.0] {
+            f.pasteboard.copy(image: try picture(red: red))
+            f.store.captureNow(userInitiated: false)
+            f.store.finishImages()
+            if red == 0.2 { f.store.pinItem(id: f.store.model.items[0].id) }
+        }
+        // The oldest is pinned, so the next oldest goes.
+        XCTAssertEqual(f.store.model.items.count, 2)
+        XCTAssertEqual(f.store.model.items.last?.content, f.store.pin(number: 1)?.item.content)
+    }
+
+    func testPasteContent() async throws {
+        let f = try makeFixture()
+        let png = try picture(red: 1)
+        f.pasteboard.copy(image: png)
+        f.store.captureNow(userInitiated: false)
+        f.store.finishImages()
+        let item = try XCTUnwrap(f.store.model.items.first)
+        let content = try await f.store.pasteContent(for: item)
+        XCTAssertEqual(content, .image(png: png))
+
+        f.images.removeAll(except: [])
+        let gone = [item, ClipItem(content: .files([f.folder.appendingPathComponent("missing")]))]
+        for entry in gone {
+            do {
+                _ = try await f.store.pasteContent(for: entry)
+                XCTFail("expected itemUnavailable")
+            } catch {
+                XCTAssertEqual(error as? ClipVoiceError, .itemUnavailable)
+            }
+        }
+        XCTAssertThrowsError(try f.images.load("../history.json"))
+    }
+
+    func testSearch() {
+        let text = ClipItem(text: "Café invoice 42", sourceApp: "Mail")
+        let image = ClipItem(content: .image(ClipImage(fileName: "a.png", width: 1, height: 1, digest: "d")))
+        let files = ClipItem(content: .files([URL(fileURLWithPath: "/tmp/report.pdf")]))
+        XCTAssertTrue(HistorySearch.matches(text, query: "cafe INVOICE"))
+        XCTAssertTrue(HistorySearch.matches(text, query: "invoice mail"))
+        XCTAssertFalse(HistorySearch.matches(text, query: "invoice receipt"))
+        XCTAssertTrue(HistorySearch.matches(image, query: "image"))
+        XCTAssertFalse(HistorySearch.matches(text, query: "image"))
+        XCTAssertTrue(HistorySearch.matches(files, query: "files report"))
+        XCTAssertTrue(HistorySearch.matches(files, query: "file"))
+        XCTAssertFalse(HistorySearch.matches(image, query: "file"))
     }
 }

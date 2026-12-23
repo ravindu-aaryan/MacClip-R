@@ -8,6 +8,7 @@ final class ListPanelController: ListPanelPresenting {
     private let actions: AppActions
     private let settings: AppSettings
     private var panel: OverlayPanel?
+    private let filter = ListPanelSearch()
 
     init(history: HistoryModel, settings: AppSettings, actions: AppActions) {
         self.history = history
@@ -29,6 +30,7 @@ final class ListPanelController: ListPanelPresenting {
             let hosting = ListFirstMouseHostingView(rootView: ListPanelView(
                 history: history,
                 settings: settings,
+                filter: filter,
                 actions: actions,
                 close: { [weak self] in self?.hide() }))
             hosting.sizingOptions = []
@@ -40,11 +42,13 @@ final class ListPanelController: ListPanelPresenting {
 
     func hide() {
         panel?.orderOut(nil)
+        filter.query = nil
     }
 
-    // U4 shows only the matching entries.
     func search(_ query: String?) {
-        if query != nil { show() }
+        let words = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        filter.query = words.isEmpty ? nil : words
+        if filter.query != nil { show() }
     }
 
     /// The window is larger than the visible card by `ListPanelView.margin` on each side, for the glass shadow.
@@ -62,19 +66,27 @@ private final class ListFirstMouseHostingView<Content: View>: NSHostingView<Cont
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+@MainActor
+private final class ListPanelSearch: ObservableObject {
+    @Published var query: String?
+}
+
 private struct ListPanelView: View {
     static let margin: CGFloat = 16
 
     @ObservedObject var history: HistoryModel
     @ObservedObject var settings: AppSettings
+    @ObservedObject var filter: ListPanelSearch
     let actions: AppActions
     let close: () -> Void
 
     private let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
 
-    init(history: HistoryModel, settings: AppSettings, actions: AppActions, close: @escaping () -> Void) {
+    init(history: HistoryModel, settings: AppSettings, filter: ListPanelSearch, actions: AppActions,
+         close: @escaping () -> Void) {
         self.history = history
         self.settings = settings
+        self.filter = filter
         self.actions = actions
         self.close = close
     }
@@ -82,8 +94,11 @@ private struct ListPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let query = filter.query {
+                searchChip(query)
+            }
             Divider().opacity(0.6)
-            if history.items.isEmpty {
+            if history.items.isEmpty && history.pins.isEmpty {
                 empty
             } else {
                 list
@@ -155,51 +170,147 @@ private struct ListPanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func searchChip(_ query: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .accessibilityHidden(true)
+            Text("“\(query)”")
+                .lineLimit(1)
+            Button {
+                filter.query = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear search")
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.10), in: Capsule())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
+    }
+
     private var list: some View {
-        ScrollView {
+        let query = filter.query ?? ""
+        let pins = history.pins.filter { HistorySearch.matches($0.item, query: query) }
+        // Numbered before filtering, so a result keeps the number to say aloud.
+        let clips = history.items.enumerated()
+            .map { ListPanelClip(number: $0.offset + 1, item: $0.element) }
+            .filter { HistorySearch.matches($0.item, query: query) }
+        return ScrollView {
             LazyVStack(spacing: 2) {
-                ForEach(Array(history.items.enumerated()), id: \.element.id) { index, item in
-                    ListPanelRow(number: index + 1, item: item) {
-                        actions.pasteItem(id: item.id)
+                if pins.isEmpty && clips.isEmpty {
+                    Text("No matches")
+                        .foregroundStyle(.secondary)
+                        .padding(20)
+                }
+                if !pins.isEmpty {
+                    sectionTitle("Pinned")
+                    ForEach(pins) { pin in
+                        ListPanelRow(
+                            label: "P\(pin.number)", spokenName: "Pin \(pin.number)", item: pin.item,
+                            isPinned: true,
+                            paste: { actions.perform(.pastePin(pin.number)) },
+                            togglePin: { actions.perform(.unpin(pin.number)) })
                     }
+                    if !clips.isEmpty {
+                        sectionTitle("Recent")
+                    }
+                }
+                ForEach(clips) { clip in
+                    let pin = history.pins.first {
+                        HistoryList.isSameContent($0.item.content, clip.item.content)
+                    }
+                    ListPanelRow(
+                        label: String(clip.number), spokenName: "Item \(clip.number)", item: clip.item,
+                        isPinned: pin != nil,
+                        paste: { actions.pasteItem(id: clip.item.id) },
+                        togglePin: {
+                            if let pin {
+                                actions.perform(.unpin(pin.number))
+                            } else {
+                                actions.pinItem(id: clip.item.id)
+                            }
+                        })
                 }
             }
             .padding(8)
         }
     }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct ListPanelClip: Identifiable {
+    let number: Int
+    let item: ClipItem
+    var id: UUID { item.id }
 }
 
 private struct ListPanelRow: View {
-    let number: Int
+    let label: String
+    let spokenName: String
     let item: ClipItem
+    let isPinned: Bool
     let paste: () -> Void
+    let togglePin: () -> Void
 
     @State private var isHovered = false
 
+    init(label: String, spokenName: String, item: ClipItem, isPinned: Bool,
+         paste: @escaping () -> Void, togglePin: @escaping () -> Void) {
+        self.label = label
+        self.spokenName = spokenName
+        self.item = item
+        self.isPinned = isPinned
+        self.paste = paste
+        self.togglePin = togglePin
+    }
+
     var body: some View {
-        let preview = item.preview(maxLength: 160)
-        Button(action: paste) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(String(number))
-                    .font(.system(.title3, design: .rounded).weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .frame(width: 34, alignment: .trailing)
-                Text(preview)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 4) {
+            Button(action: paste) {
+                HStack(spacing: 12) {
+                    Text(label)
+                        .font(.system(.title3, design: .rounded).weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .frame(width: 34, alignment: .trailing)
+                    ClipContentView(item: item, maxLength: 160)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
-            .background(Color.primary.opacity(isHovered ? 0.10 : 0),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel(spokenName + ": " + item.preview(maxLength: 160))
+            .accessibilityHint("Pastes it")
+
+            Button(action: togglePin) {
+                Image(systemName: isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel((isPinned ? "Unpin " : "Pin ") + spokenName)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(isHovered ? 0.10 : 0),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onHover { isHovered = $0 }
-        .accessibilityLabel("Item \(number): " + preview)
-        .accessibilityHint("Pastes this text")
     }
 }

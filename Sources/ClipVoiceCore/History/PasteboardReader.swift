@@ -8,6 +8,10 @@ public protocol PasteboardReading: AnyObject {
     var types: Set<NSPasteboard.PasteboardType> { get }
     var accessBehavior: NSPasteboard.AccessBehavior { get }
     func readString() -> String?
+    /// The files on the pasteboard, as path URLs.
+    func readFileURLs() -> [URL]
+    /// PNG data if offered, else TIFF.
+    func readImage() -> Data?
 }
 
 @MainActor
@@ -28,5 +32,16 @@ public final class GeneralPasteboardReader: PasteboardReading {
 
     public func readString() -> String? {
         NSPasteboard.general.string(forType: .string)
+    }
+
+    public func readFileURLs() -> [URL] {
+        let objects = NSPasteboard.general.readObjects(forClasses: [NSURL.self],
+                                                       options: [.urlReadingFileURLsOnly: true])
+        // Finder may give "file reference" URLs, which mean nothing after a restart.
+        return (objects as? [URL] ?? []).map { ($0 as NSURL).filePathURL ?? $0 }
+    }
+
+    public func readImage() -> Data? {
+        NSPasteboard.general.data(forType: .png) ?? NSPasteboard.general.data(forType: .tiff)
     }
 }

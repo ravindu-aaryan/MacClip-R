@@ -214,21 +214,23 @@ private struct MainHistoryView: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var visiblePins: [PinnedClip] {
+        history.pins.filter { HistorySearch.matches($0.item, query: trimmedQuery) }
+    }
+
     /// Numbers are assigned before filtering, so a search result keeps the number to say aloud.
     private var visibleClips: [MainNumberedClip] {
         let all = history.items.enumerated().map { MainNumberedClip(number: $0.offset + 1, item: $0.element) }
-        let search = trimmedQuery
-        guard !search.isEmpty else { return all }
-        return all.filter { $0.item.text.localizedCaseInsensitiveContains(search) }
+        return all.filter { HistorySearch.matches($0.item, query: trimmedQuery) }
     }
 
     var body: some View {
-        if history.items.isEmpty {
+        if history.items.isEmpty && history.pins.isEmpty {
             MainEmptyView(settings: settings)
         } else {
             VStack(spacing: 0) {
                 searchBar
-                results(visibleClips)
+                results(visiblePins, visibleClips)
             }
             .alert("Clear all items?", isPresented: $confirmsClear) {
                 Button("Clear All", role: .destructive) {
@@ -237,7 +239,7 @@ private struct MainHistoryView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes every copied text from ClipVoice. You cannot undo this.")
+                Text("This removes everything in the list. Pinned items stay. You cannot undo this.")
             }
         }
     }
@@ -255,7 +257,7 @@ private struct MainHistoryView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 .accessibilityLabel("Search")
 
-                TextField("Search copied text", text: $query)
+                TextField("Search copied items", text: $query)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .onExitCommand { query = "" }
@@ -276,31 +278,71 @@ private struct MainHistoryView: View {
             .background(Color.primary.opacity(0.06), in: Capsule())
 
             Button("Clear All…") { confirmsClear = true }
+                .disabled(history.items.isEmpty)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
     }
 
     @ViewBuilder
-    private func results(_ clips: [MainNumberedClip]) -> some View {
-        if clips.isEmpty {
+    private func results(_ pins: [PinnedClip], _ clips: [MainNumberedClip]) -> some View {
+        if pins.isEmpty && clips.isEmpty {
             ContentUnavailableView.search(text: trimmedQuery)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(clips) { clip in
-                MainClipRow(number: clip.number, item: clip.item, actions: actions)
+            List {
+                if !pins.isEmpty {
+                    Section("Pinned") {
+                        ForEach(pins) { pin in
+                            MainClipRow(label: "P\(pin.number)", spokenName: "pin \(pin.number)",
+                                        id: pin.id, item: pin.item, pinNumber: pin.number, isPinRow: true,
+                                        actions: actions)
+                        }
+                    }
+                }
+                if !clips.isEmpty {
+                    Section(pins.isEmpty ? "" : "Recent") {
+                        ForEach(clips) { clip in
+                            MainClipRow(label: String(clip.number), spokenName: "item \(clip.number)",
+                                        id: clip.item.id, item: clip.item,
+                                        pinNumber: pinNumber(of: clip.item), isPinRow: false,
+                                        actions: actions)
+                        }
+                    }
+                }
             }
             .listStyle(.inset)
         }
     }
+
+    private func pinNumber(of item: ClipItem) -> Int? {
+        history.pins.first { HistoryList.isSameContent($0.item.content, item.content) }?.number
+    }
 }
 
 private struct MainClipRow: View {
-    let number: Int
+    let label: String
+    let spokenName: String
+    /// The entry's id, or the pin's in a pinned row.
+    let id: UUID
     let item: ClipItem
+    /// Set if this content is pinned.
+    let pinNumber: Int?
+    let isPinRow: Bool
     let actions: AppActions
 
     @State private var showsCopied = false
+
+    init(label: String, spokenName: String, id: UUID, item: ClipItem, pinNumber: Int?, isPinRow: Bool,
+         actions: AppActions) {
+        self.label = label
+        self.spokenName = spokenName
+        self.id = id
+        self.item = item
+        self.pinNumber = pinNumber
+        self.isPinRow = isPinRow
+        self.actions = actions
+    }
 
     private var time: String {
         Calendar.current.isDateInToday(item.date)
@@ -315,19 +357,17 @@ private struct MainClipRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(String(number))
+            Text(label)
                 .font(.system(.title3, design: .rounded).weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(Color.accentColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .frame(width: 36, alignment: .trailing)
-                .accessibilityLabel("Item \(number)")
+                .accessibilityLabel(spokenName)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.preview(maxLength: 240))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                ClipContentView(item: item, maxLength: 240)
                 Text(caption)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -335,10 +375,10 @@ private struct MainClipRow: View {
             }
 
             HStack(spacing: 8) {
-                Button("Paste") { actions.pasteItem(id: item.id) }
+                Button("Paste") { paste() }
                     .buttonStyle(.bordered)
                     .help("Paste into the app you used last")
-                    .accessibilityLabel("Paste item \(number)")
+                    .accessibilityLabel("Paste \(spokenName)")
 
                 Button(action: copy) {
                     Image(systemName: showsCopied ? "checkmark" : "doc.on.doc")
@@ -346,28 +386,57 @@ private struct MainClipRow: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Copy")
-                .accessibilityLabel(showsCopied ? "Copied" : "Copy item \(number)")
+                .accessibilityLabel(showsCopied ? "Copied" : "Copy \(spokenName)")
 
-                Button { actions.deleteItem(id: item.id) } label: {
-                    Image(systemName: "trash")
+                Button(action: togglePin) {
+                    Image(systemName: pinNumber == nil ? "pin" : "pin.slash")
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderless)
-                .help("Delete")
-                .accessibilityLabel("Delete item \(number)")
+                .help(pinNumber == nil ? "Pin" : "Unpin")
+                .accessibilityLabel((pinNumber == nil ? "Pin " : "Unpin ") + spokenName)
+
+                if !isPinRow {
+                    Button { actions.deleteItem(id: id) } label: {
+                        Image(systemName: "trash")
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Delete")
+                    .accessibilityLabel("Delete \(spokenName)")
+                }
             }
         }
         .padding(.vertical, 5)
         .contextMenu {
-            Button("Paste") { actions.pasteItem(id: item.id) }
+            Button("Paste") { paste() }
             Button("Copy") { copy() }
-            Divider()
-            Button("Delete", role: .destructive) { actions.deleteItem(id: item.id) }
+            Button(pinNumber == nil ? "Pin" : "Unpin") { togglePin() }
+            if !isPinRow {
+                Divider()
+                Button("Delete", role: .destructive) { actions.deleteItem(id: id) }
+            }
+        }
+    }
+
+    private func paste() {
+        if isPinRow, let pinNumber {
+            actions.perform(.pastePin(pinNumber))
+        } else {
+            actions.pasteItem(id: id)
+        }
+    }
+
+    private func togglePin() {
+        if let pinNumber {
+            actions.perform(.unpin(pinNumber))
+        } else {
+            actions.pinItem(id: id)
         }
     }
 
     private func copy() {
-        actions.copyItem(id: item.id)
+        actions.copyItem(id: id)
         showsCopied = true
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.2))
@@ -419,7 +488,7 @@ private struct MainEmptyView: View {
                     }
                 }
 
-                Text("Text you copy with ⌘C appears here too. You can also say “show list”, “screenshot”, “change area” or “open screenshots”.")
+                Text("Text, images and files you copy with ⌘C appear here too. You can also say “show list”, “screenshot”, “change area” or “open screenshots”.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
